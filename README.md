@@ -254,7 +254,8 @@ output kept.
   hint is cleared, before the 100 ms late-output grace; it is also cleared when
   the command is promoted, aborted, or times out. No widget is set when there is
   no UI. The show and clear are best-effort: a stale context's `hasUI`/`ui`
-  getters throwing is ignored, and the call still ends.
+  getters throwing is ignored, and the call still ends. `PI_BG_BASH_HINT=0`
+  never shows the hint.
 - The one promotion path is
   `promote()` on each entry of `foregroundRuns()` (`foreground.ts`), the set of
   foreground calls in flight; only a `waitFor` match or the user's shortcut calls it.
