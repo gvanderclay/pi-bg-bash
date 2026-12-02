@@ -150,6 +150,21 @@ describe("firing the shortcut", () => {
 });
 
 describe("the background hint", () => {
+	it("never sets the hint when PI_BG_BASH_HINT=0", async () => {
+		const before = process.env.PI_BG_BASH_HINT;
+		process.env.PI_BG_BASH_HINT = "0";
+		try {
+			const s = session();
+			void s.toolCall("bash", { command: "slow-build" });
+			await launched();
+			await clock.advance(2500);
+			assert.equal(hint(s).length, 0, "the env knob disables the hint entirely");
+		} finally {
+			if (before === undefined) delete process.env.PI_BG_BASH_HINT;
+			else process.env.PI_BG_BASH_HINT = before;
+		}
+	});
+
 	it("appears 2 s into a foreground command, below the editor, and not before", async () => {
 		const s = session();
 		void s.toolCall("bash", { command: "slow-build" });

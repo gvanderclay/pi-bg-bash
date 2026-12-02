@@ -35,6 +35,10 @@ const HINT_MS = 2000;
 /** The hint widget's key and text; cleared when the call ends or is promoted. */
 const HINT_KEY = "pi-bg-bash-hint";
 const HINT_TEXT = "(ctrl+shift+b to background)";
+/** Whether the hint is shown; `PI_BG_BASH_HINT=0` disables it. */
+function hintEnabled(): boolean {
+	return process.env.PI_BG_BASH_HINT !== "0";
+}
 /** How often the log is read for new output and the marker. */
 const LOG_POLL_MS = 50;
 /** How long the log must stay idle after the exit marker before the call ends, so a late child's output is kept. */
@@ -269,7 +273,7 @@ function operations(ctx: ExtensionContext, run: Run) {
 				}
 				getRegistry().foreground.add(handle);
 				if (timeout !== undefined) timer = setTimeout(() => stop(new Error(`timeout:${timeout}`)), timeout * 1000);
-				if (ctx.hasUI)
+				if (ctx.hasUI && hintEnabled())
 					hintTimer = setTimeout(() => {
 						try {
 							if (!ctx.hasUI) return;

@@ -6,6 +6,12 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `PI_BG_BASH_HINT=0` disables the ctrl+shift+b background-hint widget, for
+  themes that already surface task state in the footer. A new test in the
+  hint suite pins that the knob stops the hint from ever being set.
+
 ## [0.7.0] - 2026-11-27
 
 ### Changed
