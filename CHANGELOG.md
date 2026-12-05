@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-05
+
 ### Changed
 
 - `/bg`'s output view shows the task's id, state and runtime on one line
@@ -211,7 +213,8 @@ author's dotfiles; the changes below are against that copy.
 - Two behaviour tests that waited a fixed number of fake-time ticks for real
   file I/O now wait for the I/O itself, so they pass on a loaded machine.
 
-[Unreleased]: https://github.com/gvanderclay/pi-bg-bash/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/gvanderclay/pi-bg-bash/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/gvanderclay/pi-bg-bash/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/gvanderclay/pi-bg-bash/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/gvanderclay/pi-bg-bash/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/gvanderclay/pi-bg-bash/compare/v0.5.0...v0.5.1
