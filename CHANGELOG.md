@@ -6,6 +6,13 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `/bg`'s output view shows the task's id, state and runtime on one line
+  and its command wrapped below, up to four rows, instead of one line cut
+  at the terminal's width. The two output-view tests in
+  `test/kill.test.ts` now expect the command row and one fewer log line.
+
 ## [0.7.0] - 2026-11-27
 
 ### Changed

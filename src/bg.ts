@@ -20,7 +20,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 
-import { logTail, oneLine, taskLine } from "./notify.ts";
+import { joinLines, logTail, oneLine, statusLine, taskLine } from "./notify.ts";
 import { getRegistry, killTask, type Task } from "./registry.ts";
 
 /** How often the open list and output view re-read the registry and the log. */
@@ -131,8 +131,18 @@ function taskList(
 	};
 }
 
-/** Lines of chrome around the output: two borders, the title and the hint. */
+/** Lines of chrome around the output besides the command: two borders, the status line and the hint. */
 const CHROME = 4;
+
+/** Most rows the command takes in the output view; a longer one is cut with …. */
+const COMMAND_ROWS = 4;
+
+/** The command wrapped to `width`, newlines shown as ⏎, cut to `COMMAND_ROWS` rows. */
+function commandRows(command: string, width: number): string[] {
+	const rows = wrapTextWithAnsi(joinLines(command), width);
+	if (rows.length <= COMMAND_ROWS) return rows;
+	return [...rows.slice(0, COMMAND_ROWS - 1), `${truncateToWidth(rows[COMMAND_ROWS - 1], width - 1, "")}…`];
+}
 
 /** The end of the task's log, scrollable, opened at the bottom and following the log while it is there. Never moves the read position. */
 function outputView(task: Task, tui: TUI, theme: Theme, done: () => void): Component {
@@ -142,10 +152,11 @@ function outputView(task: Task, tui: TUI, theme: Theme, done: () => void): Compo
 	};
 	let { lines, cut } = read();
 	let rows: string[] = [];
+	let command: string[] = [];
 	let wrappedAt = 0;
 	let top = Number.POSITIVE_INFINITY;
 	// ponytail: fills the terminal less a little room for Pi's own rows; an overlay if that crowds them.
-	const height = (): number => Math.max(3, tui.terminal.rows - CHROME - 2);
+	const height = (): number => Math.max(3, tui.terminal.rows - CHROME - command.length - 2);
 	const clamp = (): void => {
 		top = Math.max(0, Math.min(top, rows.length - height()));
 	};
@@ -161,6 +172,7 @@ function outputView(task: Task, tui: TUI, theme: Theme, done: () => void): Compo
 		render(width: number): string[] {
 			if (width !== wrappedAt) {
 				rows = lines.flatMap((line) => wrapTextWithAnsi(line, width));
+				command = commandRows(task.command, width);
 				wrappedAt = width;
 			}
 			clamp();
@@ -169,7 +181,8 @@ function outputView(task: Task, tui: TUI, theme: Theme, done: () => void): Compo
 			const border = theme.fg("accent", "─".repeat(width));
 			return [
 				border,
-				truncateToWidth(theme.fg("accent", theme.bold(taskLine(task))), width),
+				truncateToWidth(theme.fg("accent", theme.bold(statusLine(task))), width),
+				...command.map((row) => theme.fg("muted", row)),
 				...body,
 				truncateToWidth(theme.fg("dim", `${where} • ↑↓ pgup pgdn home end scroll • esc back`), width),
 				border,
