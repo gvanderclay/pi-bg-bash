@@ -101,12 +101,22 @@ export function runtimeText(task: Task): string {
 
 /** One line per task for `bash_tasks` and `/bg`: `id | state | runtime | command`, the command on one line. */
 export function taskLine(task: Task): string {
-	return `${task.id} | ${stateText(task)} | ${runtimeText(task)} | ${oneLine(task.command)}`;
+	return `${statusLine(task)} | ${oneLine(task.command)}`;
+}
+
+/** `id | state | runtime`: `taskLine` without the command. */
+export function statusLine(task: Task): string {
+	return `${task.id} | ${stateText(task)} | ${runtimeText(task)}`;
+}
+
+/** A command with its newlines shown as ⏎. */
+export function joinLines(command: string): string {
+	return command.replace(/\s*\n\s*/g, " ⏎ ");
 }
 
 /** A command on one line (newlines shown as ⏎), cut to 200 characters. */
 export function oneLine(command: string): string {
-	const line = command.replace(/\s*\n\s*/g, " ⏎ ");
+	const line = joinLines(command);
 	return line.length > 200 ? `${line.slice(0, 200)}…` : line;
 }
 

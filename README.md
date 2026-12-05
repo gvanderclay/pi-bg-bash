@@ -488,7 +488,9 @@ durable scheduler, cross-session subscription or automatic forge action.
   message saying `timed out`. Without a `timeout` a background task has none.
 - `/bg`: in the terminal UI, a list of every task (same line as `bash_tasks`),
   running tasks first, then the most recently started.
-  Enter shows the end of the selected task's log, stripped like `bash_output`
+  Enter shows the task's id, state and runtime, then its command wrapped to
+  at most four rows (newlines shown as `⏎`, cut with `…` past four rows),
+  then the end of the selected task's log, stripped like `bash_output`
   and capped like it (2000 lines or 50 KiB), opened at the bottom and scrolled
   with the arrows, page up/down, home and end; it re-reads the log every second
   and follows new output while it is at the bottom (scrolled up, it keeps its

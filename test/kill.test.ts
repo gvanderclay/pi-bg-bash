@@ -466,15 +466,38 @@ describe("/bg", () => {
 		const [, output, list] = s.dialogs.screens;
 		const pickerOptions = { blocked: { kind: "question", message: "Choose a background task" } };
 		assert.deepEqual(s.dialogs.customOptions, [pickerOptions, undefined, pickerOptions]);
-		assert.match(output[1], new RegExp(`^${id} \\| running`));
+		assert.equal(output[1], `${id} | running | 0.0s`);
+		assert.equal(output[2], "build");
 		assert.deepEqual(
-			output.slice(2, -2),
-			Array.from({ length: 18 }, (_, i) => `line ${i + 23}`),
+			output.slice(3, -2),
+			Array.from({ length: 17 }, (_, i) => `line ${i + 24}`),
 		);
-		assert.match(output.at(-2) ?? "", /^lines 23–40 of 40/);
+		assert.match(output.at(-2) ?? "", /^lines 24–40 of 40/);
 		assert.match(list.join("\n"), new RegExp(`${id} \\| running`));
 		assert.deepEqual(procs.of(id).signals, []);
 		assert.match(text(await s.toolCall("bash_output", { id })), /^Task bg-\d+: running\.\nline 1\n/);
+	});
+
+	it("the output view wraps a long command under the status line, up to four rows", async () => {
+		const s = session();
+		const words = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `word${from + i}`);
+		await start(s, `${words(1, 10).join(" ")}\n${words(11, 60).join(" ")}`);
+		await start(s, words(1, 20).join(" "));
+		s.dialogs.keys = [[keys.enter], [keys.escape], [keys.down, keys.enter], [keys.escape], [keys.escape]];
+		await s.command("bg");
+		const [, long, , short] = s.dialogs.screens;
+		assert.deepEqual(short.slice(2, 5), [
+			"word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12",
+			"word13 word14 word15 word16 word17 word18 word19 word20",
+			"(no output)",
+		]);
+		assert.deepEqual(long.slice(2, 7), [
+			"word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 ⏎ word11 word12",
+			"word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23",
+			"word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34",
+			"word35 word36 word37 word38 word39 word40 word41 word42 word43 word44 word45…",
+			"(no output)",
+		]);
 	});
 
 	it("q closes the list", async () => {
@@ -532,10 +555,10 @@ describe("/bg", () => {
 		s.dialogs.keys = [[keys.enter], [append(41), keys.up, append(42), keys.escape], [keys.escape]];
 		await clock.settle(s.command("bg"));
 		const [atBottom, scrolled] = s.dialogs.frames;
-		assert.deepEqual(atBottom.slice(2, -2), lines(24, 41));
-		assert.match(atBottom.at(-2) ?? "", /^lines 24–41 of 41/);
-		assert.deepEqual(scrolled.slice(2, -2), lines(23, 40));
-		assert.match(scrolled.at(-2) ?? "", /^lines 23–40 of 42/);
+		assert.deepEqual(atBottom.slice(3, -2), lines(25, 41));
+		assert.match(atBottom.at(-2) ?? "", /^lines 25–41 of 41/);
+		assert.deepEqual(scrolled.slice(3, -2), lines(24, 40));
+		assert.match(scrolled.at(-2) ?? "", /^lines 24–40 of 42/);
 		const requests = s.dialogs.renderRequests;
 		await clock.advance(5000);
 		assert.equal(s.dialogs.renderRequests, requests);
