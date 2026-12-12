@@ -489,7 +489,9 @@ durable scheduler, cross-session subscription or automatic forge action.
   follows, and reports the final state. An unknown id throws; a task that
   already ended (even if the poller had not yet noticed) is reported as
   already finished; a "running" task whose group is already gone is settled as
-  exit unknown. Two kills of one task share the same kill.
+  exit unknown. Two kills of one task share the same kill, including an
+  overlapping session shutdown. If signalling throws, a later natural exit
+  still sends its completion message.
 - **Deadline:** `bash` with `background: true` and an explicit `timeout`
   (seconds) records `startedAt + timeout` as the task's deadline. The poller,
   on the first tick after it, runs the group kill and sends the completion
@@ -545,5 +547,10 @@ Tasks belong to the session that started them.
   finished: exited (code 0); stopped the processes it left running`, or that
   they survived SIGKILL). An empty group gives "already finished" as before.
   The task's state is not changed.
+- **PID reuse.** Each launch owns a separate process-group record. Once the
+  group is observed empty, or another launch takes the same PID, old task IDs
+  and pending escalation timers cannot signal the replacement. A new task
+  with that PID still receives its own session-end cleanup. The OS can reuse
+  a PID between checks without the extension observing the empty group.
 
 Uses no `pi.events` hook.

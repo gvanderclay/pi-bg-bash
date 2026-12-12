@@ -362,7 +362,11 @@ describe("the log limit marker", () => {
 		const s = session();
 		const id = await overLimit(s);
 		const task = getRegistry().tasks.get(id)!;
-		assert.equal(getRegistry().emptyGroups.has(task.pid), true);
+		assert.equal(task.group.empty, true);
+		const proc = procs.of(id);
+		proc.spawnChild(); // the PID now belongs to an unrelated group
+		await clock.settle(s.shutdown("quit"));
+		assert.deepEqual(proc.signals, ["SIGKILL"]);
 	});
 
 	it("reports exit unknown when the group is already gone as the limit kill runs", async () => {

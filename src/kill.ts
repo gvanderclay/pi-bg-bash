@@ -1,7 +1,7 @@
 // The group kill: SIGTERM the task's process group, wait about 3 s, then
 // SIGKILL what is left. The wrapper leads its own group (it is spawned
 // detached), so the signal reaches the command and everything it started.
-// Callers pass only pids the registry launched, never a pid read from anywhere else.
+// Each launch has its own group, even if it reuses an earlier numeric PID.
 // It runs on `setTimeout`, above the process port, so fake time can drive it.
 import { processPort } from "./port.ts";
 
@@ -21,30 +21,55 @@ function graceMs(): number {
 /** How the group ended: it was already `gone`, it `stopped` (on SIGTERM or after SIGKILL), or it is `stuck`, still there after SIGKILL. */
 export type GroupKill = "gone" | "stopped" | "stuck";
 
+/** A group belongs to a single launch. Once empty it stays empty, even if its PID is reused. */
+export type ProcessGroup = { readonly pid: number; empty: boolean; stopping?: Promise<GroupKill> };
+
+type Mode = "normal" | "immediate" | "leftovers";
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Wait up to `ms` for the group to end; true when it did. */
-async function waitGone(pid: number, ms: number): Promise<boolean> {
+export function groupAlive(group: ProcessGroup): boolean {
+	if (!group.empty && !processPort().groupAlive(group.pid)) group.empty = true;
+	return !group.empty;
+}
+
+async function waitGone(group: ProcessGroup, ms: number): Promise<boolean> {
 	for (let waited = 0; waited < ms; waited += STEP_MS) {
 		await sleep(STEP_MS);
-		if (!processPort().groupAlive(pid)) return true;
+		if (!groupAlive(group)) return true;
 	}
 	return false;
 }
 
-/** Stop the process group led by `pid`. Resolves once it is gone, or after SIGKILL had a second to work. */
-export async function killGroup(pid: number): Promise<GroupKill> {
-	if (!Number.isInteger(pid) || pid <= 1) throw new Error(`refusing to signal process group ${pid}`);
-	const port = processPort();
-	if (!port.signalGroup(pid, "SIGTERM")) return "gone";
-	if (await waitGone(pid, graceMs())) return "stopped";
-	port.signalGroup(pid, "SIGKILL");
-	return (await waitGone(pid, AFTER_KILL_MS)) ? "stopped" : "stuck";
+/** Session shutdown, the agent, the UI and the timers join a single attempt. A stuck group can be retried. */
+export function killGroup(group: ProcessGroup, mode: Mode = "normal"): Promise<GroupKill> {
+	group.stopping ??= stop(group, mode).finally(() => {
+		group.stopping = undefined;
+	});
+	return group.stopping;
 }
 
-/** Stop the process group at once with SIGKILL, as Pi's own `bash` does for a foreground command; resolves once it is gone, or after a second. */
-export async function killGroupNow(pid: number): Promise<GroupKill> {
+function signal(group: ProcessGroup, name: "SIGTERM" | "SIGKILL"): boolean {
+	if (!group.empty && !processPort().signalGroup(group.pid, name)) group.empty = true;
+	return !group.empty;
+}
+
+/** Linux counts the exiting wrapper until Node reaps it. Give it up to 200 ms. */
+async function hasLeftovers(group: ProcessGroup): Promise<boolean> {
+	for (let i = 0; i < 20 && !group.empty && processPort().pidAlive(group.pid); i++) await sleep(10);
+	return groupAlive(group);
+}
+
+async function stop(group: ProcessGroup, mode: Mode): Promise<GroupKill> {
+	const { pid } = group;
 	if (!Number.isInteger(pid) || pid <= 1) throw new Error(`refusing to signal process group ${pid}`);
-	if (!processPort().signalGroup(pid, "SIGKILL")) return "gone";
-	return (await waitGone(pid, AFTER_KILL_MS)) ? "stopped" : "stuck";
+	if (group.empty) return "gone";
+	if (mode === "leftovers" && !(await hasLeftovers(group))) return "gone";
+	const immediate = mode === "immediate";
+	if (!signal(group, immediate ? "SIGKILL" : "SIGTERM")) return "gone";
+	if (!immediate) {
+		if (await waitGone(group, graceMs())) return "stopped";
+		if (!signal(group, "SIGKILL")) return "stopped";
+	}
+	return (await waitGone(group, AFTER_KILL_MS)) ? "stopped" : "stuck";
 }

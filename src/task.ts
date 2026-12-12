@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { debugError } from "./debug.ts";
 import { removeHold, reserveHold } from "./holds.ts";
+import type { ProcessGroup } from "./kill.ts";
 import { sessionLogDir } from "./launch.ts";
 import { adopt, getRegistry, launchGroup, type Task } from "./registry.ts";
 
@@ -33,7 +34,7 @@ export function makeTask(
 	launched: {
 		command: string;
 		cwd: string;
-		pid: number;
+		group: ProcessGroup;
 		startedAt: number;
 		ownerSessionId: string;
 		timeout?: number;
@@ -41,7 +42,7 @@ export function makeTask(
 	},
 ): Task {
 	const { id, logPath, nonce } = reservation;
-	const { command, cwd, pid, startedAt } = launched;
+	const { command, cwd, group, startedAt } = launched;
 	return {
 		id,
 		ownerSessionId: launched.ownerSessionId,
@@ -51,7 +52,8 @@ export function makeTask(
 		command,
 		cwd,
 		logPath,
-		pid,
+		pid: group.pid,
+		group,
 		nonce,
 		scanFrom: 0,
 		startedAt,
@@ -75,12 +77,12 @@ export async function startTask(
 	try {
 		const reservation = reserve(ownerSessionId);
 		const { logPath, nonce } = reservation;
-		const pid = await launchGroup({ command, cwd: ctx.cwd, logPath, nonce, sessionEnv: sessionEnv(ctx) });
+		const group = await launchGroup({ command, cwd: ctx.cwd, logPath, nonce, sessionEnv: sessionEnv(ctx) });
 		return adopt(
 			makeTask(reservation, {
 				command,
 				cwd: ctx.cwd,
-				pid,
+				group,
 				startedAt: Date.now(),
 				timeout: options.timeout,
 				ownerSessionId,

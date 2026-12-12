@@ -230,7 +230,8 @@ export function recordKill(task: Task, toolCallId: string, outcome: string): voi
 
 /** Unaccepted retry batches are local buffered output, not queued notifications. */
 function discardUnsent(task: Task): void {
-	const state = outputState();
+	const state = getRegistry().output;
+	if (state === undefined) return;
 	const batch = state.outstanding;
 	if (batch?.taskId !== task.id || batch.sent) return;
 	if (task.watch !== undefined) task.watch.undelivered += batch.lineCount;
