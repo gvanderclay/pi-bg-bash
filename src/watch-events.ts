@@ -138,6 +138,12 @@ function messageToken(message: Message): string | undefined {
 	return typeof details?.token === "string" ? details.token : undefined;
 }
 
+function sawKill(task: Task, results: Set<string | undefined>): boolean {
+	if (task.killCallId !== undefined && results.has(task.killCallId)) return true;
+	for (const id of task.priorKillCalls ?? []) if (results.has(id)) return true;
+	return false;
+}
+
 /** Observation only: the actual request is never transformed. */
 export function observeOutput(messages: readonly Message[]): void {
 	const state = outputState();
@@ -145,7 +151,7 @@ export function observeOutput(messages: readonly Message[]): void {
 	const results = new Set(messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId));
 	if (state.outstanding !== undefined && tokens.has(state.outstanding.token)) state.outstanding = undefined;
 	for (const task of getRegistry().tasks.values()) {
-		if (tokens.has(task.terminalToken) || (task.killCallId !== undefined && results.has(task.killCallId))) {
+		if (tokens.has(task.terminalToken) || sawKill(task, results)) {
 			task.terminalSeen = true;
 			// Once in context, never replay it even after an abort; release the cached text.
 			task.completion = undefined;
@@ -174,6 +180,7 @@ function commitCandidates(state: OutputState): void {
 		try {
 			if (task.holdId !== undefined) completeHold(task.ownerSessionId, task.holdId);
 			task.terminalObserved = true;
+			task.priorKillCalls = undefined;
 		} catch (error) {
 			debugError("hold-complete", error, { task: task.id });
 		}
@@ -225,7 +232,13 @@ export function recordKill(task: Task, toolCallId: string, outcome: string): voi
 	finalizeOutput(task);
 	// Agent-requested kills report through their tool result, never a later completion retry.
 	task.completion = undefined;
-	if (["killed", "finished", "gone", "cleared"].includes(outcome)) task.killCallId = toolCallId.split("/")[0];
+	if (!["killed", "finished", "gone", "cleared"].includes(outcome)) return;
+	const id = toolCallId.split("/")[0];
+	if (task.holdId !== undefined && !task.terminalObserved && task.killCallId !== undefined && task.killCallId !== id) {
+		task.priorKillCalls ??= new Set();
+		task.priorKillCalls.add(task.killCallId);
+	}
+	task.killCallId = id;
 }
 
 /** Unaccepted retry batches are local buffered output, not queued notifications. */
