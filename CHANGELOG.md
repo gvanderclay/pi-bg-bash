@@ -14,6 +14,13 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Retire each process group once it is seen empty or a later launch reuses
+  its PID. An old task can no longer stop that replacement or exempt it from
+  session cleanup. The log-limit test “records the pid as empty after a limit
+  kill so it is never signalled again” now checks the per-launch record and
+  verifies that shutdown leaves a reused PID alone.
+- Session shutdown joins a stop already in progress and clears timers restarted
+  by a pending launch. A failed `bash_kill` no longer silences a later exit.
 - `bash_output` with `latest: true` counts skipped raw bytes correctly when
   invalid UTF-8 expands during decoding. It reports `truncated` even if the
   expansion hid the entire skip. A long unfinished line no longer hides

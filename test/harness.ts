@@ -515,7 +515,6 @@ export function resetRegistry(): void {
 	for (const task of registry.tasks.values()) processPort().signalGroup(task.pid, "SIGKILL");
 	registry.tasks.clear();
 	registry.groups.clear();
-	registry.emptyGroups.clear();
 	registry.launching.clear();
 	registry.foreground.clear();
 	registry.nextId = 1;

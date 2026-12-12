@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { debug, debugError, taskFields } from "./debug.ts";
-import { killGroupNow } from "./kill.ts";
+import { killGroup, type ProcessGroup } from "./kill.ts";
 import { resolveShell, SESSION_ENV_KEYS } from "./launch.ts";
 import { markerNeedle, openView, type View } from "./logview.ts";
 import { processPort } from "./port.ts";
@@ -97,9 +97,9 @@ function operations(ctx: ExtensionContext, run: Run) {
 			const sessionEnv: Record<string, string> = {};
 			for (const key of SESSION_ENV_KEYS) if (env?.[key] !== undefined) sessionEnv[key] = env[key];
 			const shell = env === undefined ? undefined : { ...resolveShell(), env };
-			let pid: number;
+			let group: ProcessGroup;
 			try {
-				pid = await launchGroup({ command, cwd, logPath, nonce, shell, sessionEnv });
+				group = await launchGroup({ command, cwd, logPath, nonce, shell, sessionEnv });
 			} catch (error) {
 				debugError("foreground-launch", error, { command });
 				release(reservation);
@@ -109,7 +109,7 @@ function operations(ctx: ExtensionContext, run: Run) {
 			const task = makeTask(reservation, {
 				command,
 				cwd,
-				pid,
+				group,
 				startedAt,
 				ownerSessionId: ctx.sessionManager.getSessionId(),
 			});
@@ -187,7 +187,7 @@ function operations(ctx: ExtensionContext, run: Run) {
 				/** The command is over: drop its log, give its id back, and settle. */
 				const ended = (settle: () => void) =>
 					finish(() => {
-						forgetGroup(pid);
+						forgetGroup(group);
 						rmSync(logPath, { force: true });
 						release(reservation);
 						settle();
@@ -196,7 +196,7 @@ function operations(ctx: ExtensionContext, run: Run) {
 					if (done) return;
 					try {
 						// Liveness first: the wrapper writes the marker before it exits.
-						const alive = port.pidAlive(pid);
+						const alive = !group.empty && port.pidAlive(group.pid);
 						const before = position;
 						const exit = pump();
 						if (exit !== undefined) {
@@ -227,8 +227,8 @@ function operations(ctx: ExtensionContext, run: Run) {
 				const stop = (error: Error) => {
 					if (done) return;
 					finish(() => {
-						forgetGroup(pid);
-						killGroupNow(pid).then(
+						forgetGroup(group);
+						killGroup(group, "immediate").then(
 							() => {
 								try {
 									pump(true);

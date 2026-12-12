@@ -8,7 +8,7 @@ import { debug, debugError, exitFields, taskFields } from "./debug.ts";
 import type { ForegroundRun } from "./foreground.ts";
 import type { GzipIndex } from "./gzip.ts";
 import { removeHold } from "./holds.ts";
-import { killGroup, killGroupNow } from "./kill.ts";
+import { groupAlive, killGroup, type ProcessGroup } from "./kill.ts";
 import type { LaunchOptions } from "./launch.ts";
 import { appendLimitMarker, gzipLog, overLogLimit } from "./logs.ts";
 import { locateMarker, type Marker } from "./logview.ts";
@@ -53,7 +53,8 @@ export type Task = {
 	cwd: string;
 	logPath: string;
 	gzipIndex?: GzipIndex;
-	pid: number;
+	readonly pid: number;
+	group: ProcessGroup;
 	/** Random per task; only the wrapper knows it, so only its marker line counts. */
 	nonce: string;
 	/** Where the marker was found, once it has been. */
@@ -72,8 +73,6 @@ export type Task = {
 	deadline?: number;
 	/** The group kill in progress, so a second request joins it. */
 	killing?: Promise<StopResult>;
-	/** The kill of what an ended task left running, so a second request joins it. */
-	clearing?: Promise<Leftovers>;
 	/** Where `bash_output` will next read; the completion tail never moves it. */
 	readPosition: number;
 	notified: boolean;
@@ -91,10 +90,8 @@ type Registry = {
 	poller?: ReturnType<typeof setInterval>;
 	/** The fast log-limit check; separate from the poller so the limit barely overshoots. */
 	limitTimer?: ReturnType<typeof setInterval>;
-	/** Wrapper pids of every group launched here and not yet given up, for the session-end kill. */
-	groups: Set<number>;
-	/** Pids whose group the poller saw empty after the marker: never signal these again (the pid may be reused). */
-	emptyGroups: Set<number>;
+	/** The current launch for each PID. Old tasks retain their own retired group. */
+	groups: Map<number, ProcessGroup>;
 	/** One gate per spawn under way; it opens once the spawn's pid is in `groups`. */
 	launching: Set<Promise<void>>;
 	/** Foreground calls in flight. Here, not in `foreground.ts`, so a reloaded copy of it sees them. */
@@ -102,8 +99,18 @@ type Registry = {
 	output?: OutputState;
 };
 
-/** What became of the processes an ended task left in its group. */
-export type Leftovers = "none" | "stopped" | "stuck";
+/** A /reload from the PID-only registry must keep its recorded empty groups retired. */
+function upgradeGroups(registry: Registry): void {
+	const previous = registry as unknown as { groups?: Set<number>; emptyGroups?: Set<number> };
+	const groups = new Map<number, ProcessGroup>();
+	for (const pid of previous.groups ?? []) groups.set(pid, { pid, empty: previous.emptyGroups?.has(pid) ?? false });
+	for (const task of registry.tasks.values()) {
+		const { pid } = task;
+		task.group = groups.get(pid) ?? { pid, empty: previous.emptyGroups?.has(pid) ?? false };
+		groups.set(pid, task.group);
+	}
+	registry.groups = groups;
+}
 
 /** The one registry of this Pi process. */
 export function getRegistry(): Registry {
@@ -111,14 +118,12 @@ export function getRegistry(): Registry {
 	const registry = (holder[KEY] ??= {
 		tasks: new Map(),
 		nextId: 1,
-		groups: new Set(),
-		emptyGroups: new Set(),
+		groups: new Map(),
 		launching: new Set(),
 		foreground: new Set(),
 	});
 	// A registry left by an older copy of the extension may lack later fields.
-	registry.groups ??= new Set();
-	registry.emptyGroups ??= new Set();
+	if (!(registry.groups instanceof Map)) upgradeGroups(registry);
 	registry.launching ??= new Set();
 	registry.foreground ??= new Set();
 	return registry;
@@ -128,15 +133,18 @@ export function getRegistry(): Registry {
  * Start a task through the process port and remember its group for the session-end kill.
  * The gate lets `endSession` wait for a spawn under way and then kill it too.
  */
-export async function launchGroup(options: LaunchOptions): Promise<number> {
+export async function launchGroup(options: LaunchOptions): Promise<ProcessGroup> {
 	const registry = getRegistry();
 	let open!: () => void;
 	const gate = new Promise<void>((resolve) => (open = resolve));
 	registry.launching.add(gate);
 	try {
 		const pid = await processPort().launch(options);
-		registry.groups.add(pid);
-		return pid;
+		const previous = registry.groups.get(pid);
+		if (previous !== undefined) previous.empty = true;
+		const group = { pid, empty: false };
+		registry.groups.set(pid, group);
+		return group;
 	} finally {
 		registry.launching.delete(gate);
 		open();
@@ -144,8 +152,9 @@ export async function launchGroup(options: LaunchOptions): Promise<number> {
 }
 
 /** Stop remembering a group for the session-end kill: the foreground call it led ended (leftovers, if any, are no longer tracked, as with Pi's own bash). */
-export function forgetGroup(pid: number): void {
-	getRegistry().groups.delete(pid);
+export function forgetGroup(group: ProcessGroup): void {
+	const { groups } = getRegistry();
+	if (groups.get(group.pid) === group) groups.delete(group.pid);
 }
 
 /**
@@ -157,7 +166,8 @@ export function forgetGroup(pid: number): void {
 export async function endSession(): Promise<void> {
 	const registry = getRegistry();
 	stopTimers(registry);
-	while (registry.launching.size > 0) await Promise.all([...registry.launching]);
+	while (registry.launching.size > 0) await Promise.all(registry.launching);
+	stopTimers(registry); // adoption of a pending launch can have restarted them
 	const tasks = [...registry.tasks.values()];
 	// No completion may leak into the next session from a kill still in flight
 	// (a /bg pick or a deadline kill), so mark every task reported before clearing.
@@ -172,15 +182,12 @@ export async function endSession(): Promise<void> {
 		}
 	}
 	registry.output = undefined;
-	const pids = new Set(
-		[...registry.groups, ...tasks.map((task) => task.pid)].filter((pid) => !registry.emptyGroups.has(pid)),
-	);
+	const groups = [...registry.groups.values()].filter((group) => !group.empty);
 	registry.groups.clear();
-	registry.emptyGroups.clear();
 	registry.tasks.clear();
 	updateFooter(registry);
-	debug("session-end", { tasks: tasks.length, groups: [...pids] });
-	const killed = await Promise.allSettled([...pids].map((pid) => killGroup(pid)));
+	debug("session-end", { tasks: tasks.length, groups: groups.map((group) => group.pid) });
+	const killed = await Promise.allSettled(groups.map((group) => killGroup(group)));
 	for (const result of killed) if (result.status === "rejected") debugError("session-end-kill", result.reason);
 }
 
@@ -273,7 +280,7 @@ function refresh(registry: Registry, task: Task): void {
 	if (task.state !== "running") return;
 	// Liveness first: the wrapper writes the marker before it exits, so a
 	// dead pid with no marker after this read really is an unknown exit.
-	const alive = processPort().pidAlive(task.pid);
+	const alive = !task.group.empty && processPort().pidAlive(task.pid);
 	let marker: Marker | undefined;
 	let unreadable = false;
 	try {
@@ -293,10 +300,8 @@ function refresh(registry: Registry, task: Task): void {
 	task.endedAt = Date.now();
 	task.state = marker === undefined ? "exit-unknown" : "exited";
 	task.exitCode = marker?.code;
-	// A group known empty can no longer hold the wrapper's pid: record it so a
-	// later session-end kill or leftover kill never signals a pid the OS has reused. A
-	// leftover group keeps the pid, so tasks with leftovers stay covered.
-	if (marker !== undefined && !processPort().groupAlive(task.pid)) registry.emptyGroups.add(task.pid);
+	// Remember the first observation of an empty group, including exits without a marker.
+	groupAlive(task.group);
 	updateFooter(registry);
 	debug("task-exit", { ...exitFields(task), by: "poller" });
 }
@@ -335,21 +340,23 @@ export async function killTask(
 ): Promise<StopResult | "finished" | "cleared" | "leftover-stuck"> {
 	const registry = getRegistry();
 	debug("kill-request", { ...taskFields(task), reason, notify: options.notify, joined: task.killing !== undefined });
-	if (task.killing === undefined) {
-		refresh(registry, task);
-		if (task.state !== "running") {
-			if (!options.notify) task.notified = true;
-			// An ended task's command may have left processes in its group.
-			task.clearing ??= stopLeftovers(task).finally(() => {
-				task.clearing = undefined;
-			});
-			const left = await task.clearing;
-			debug("kill", { ...exitFields(task), reason, leftovers: left });
-			return left === "none" ? "finished" : left === "stopped" ? "cleared" : "leftover-stuck";
+	if (task.killing === undefined) refresh(registry, task);
+	const suppress = !options.notify && !task.notified;
+	if (suppress) task.notified = true;
+	try {
+		if (task.killing !== undefined) return await task.killing;
+		if (task.state === "running") return await stopOnce(registry, task, reason, options.notify);
+		const how = await killGroup(task.group, "leftovers");
+		debug("kill", { ...exitFields(task), reason, leftovers: how === "gone" ? "none" : how });
+		return how === "gone" ? "finished" : how === "stopped" ? "cleared" : "leftover-stuck";
+	} catch (error) {
+		// A failed tool call returned no terminal result. Still deliver a later exit.
+		if (suppress && registry.tasks.get(task.id) === task) {
+			task.notified = false;
+			startPollerIfNeeded(registry);
 		}
+		throw error;
 	}
-	if (!options.notify) task.notified = true;
-	return stopOnce(registry, task, reason, options.notify);
 }
 
 /** The fast check and the poller must join the same stop as an explicit kill. */
@@ -366,19 +373,6 @@ function stopOnce(registry: Registry, task: Task, reason: KillReason, notify: bo
 		task.killing = undefined;
 	});
 	return task.killing;
-}
-
-/** Stop what an ended task left in its process group. The task's own state is not touched: it did end when it says. */
-async function stopLeftovers(task: Task): Promise<Leftovers> {
-	// A group the poller already saw empty is skipped outright: its pid may have
-	// been reused by an unrelated group, which must not be signalled.
-	if (getRegistry().emptyGroups.has(task.pid) || !processPort().groupAlive(task.pid)) return "none";
-	// The wrapper writes the marker just before it exits, and Linux counts it until
-	// Node reaps it, so the group may hold only the wrapper. Give it up to 200 ms to go.
-	for (let i = 0; i < 20 && processPort().pidAlive(task.pid); i++) await new Promise((r) => setTimeout(r, 10));
-	if (!processPort().groupAlive(task.pid)) return "none";
-	const how = await killGroup(task.pid);
-	return how === "gone" ? "none" : how === "stopped" ? "stopped" : "stuck";
 }
 
 /** Write the limit marker after the kill. A concurrent natural exit wins over the limit. */
@@ -399,9 +393,8 @@ function recordLimit(task: Task): Marker | undefined {
 /** Only a runaway log skips the grace period. All stops share settlement and notification. */
 async function stopGroup(registry: Registry, task: Task, reason: KillReason, notify: boolean): Promise<StopResult> {
 	const limited = reason === "log limit passed";
-	const how = await (limited ? killGroupNow(task.pid) : killGroup(task.pid));
+	const how = await killGroup(task.group, limited ? "immediate" : "normal");
 	const marker = limited ? recordLimit(task) : undefined;
-	if (limited && how !== "stuck") registry.emptyGroups.add(task.pid);
 	task.endedAt = Date.now();
 	if (marker !== undefined) {
 		task.state = "exited";
@@ -457,6 +450,5 @@ function notifyOnce(registry: Registry, task: Task): void {
 	// Gzip only after the message is out (Q21). A group that is still alive (a
 	// `stuck` group, or a child the command left) may still write to the log, so
 	// leave it plain; the 7-day cleanup handles it.
-	if (!processPort().groupAlive(task.pid))
-		void gzipLog(task).catch((error) => debugError("gzip", error, taskFields(task)));
+	if (!groupAlive(task.group)) void gzipLog(task).catch((error) => debugError("gzip", error, taskFields(task)));
 }

@@ -45,7 +45,7 @@ async function benchmark(dir, size) {
 	const logPath = join(dir, `${size}.log`);
 	const task = makeTask(
 		{ id: "bg-1", logPath, nonce: "0123456789abcdef" },
-		{ command: "benchmark", cwd: dir, ownerSessionId: "bench", pid: 0, startedAt: 0 },
+		{ command: "benchmark", cwd: dir, ownerSessionId: "bench", group: { pid: 0, empty: true }, startedAt: 0 },
 	);
 	for (let i = 0; i < size; i++) appendFileSync(logPath, mib);
 	appendFileSync(logPath, `\n__PI_BG_EXIT__:${task.nonce}:0\n`);
