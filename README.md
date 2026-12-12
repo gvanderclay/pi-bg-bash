@@ -354,8 +354,10 @@ the subscription cannot launch, adopt or kill processes, or read arbitrary paths
   messages at the next tool gap, or starts a turn when idle. The task keeps the
   same process; a subscription does not interrupt a foreground tool call.
 - Replay begins at the start of the log, independently of `bash_output`. If the
-  log already exceeds 256 KiB, replay starts in its last 256 KiB, discards the
-  first cut line and reports skipped bytes. At most 16 watches may be active.
+  log already exceeds 256 KiB, replay starts in its last 256 KiB, reports skipped
+  bytes and discards a line only if the start of that window cuts through it.
+  A window starting immediately after LF keeps the first line. At most 16
+  watches may be active.
 - `contains` keeps lines containing any of 1–16 literal, case-sensitive
   substrings, each at most 256 UTF-8 bytes. It is not a regex. Omit it for all
   nonempty lines. Matching uses the stripped output.
@@ -425,7 +427,8 @@ task's terminal notification was included in a request and the agent run ended
 normally. An unseen terminal, abort or provider error does not release it.
 A successful `bash_kill` result also counts, including the top-level codemode
 result when kill was nested in a script, even if the script later throws: the
-recorded kill succeeded, but a normal agent run end is still required. `stuck`
+recorded kill succeeded, but a normal agent run end is still required. When
+several calls succeed, seeing any one of their results counts. `stuck`
 and `leftover-stuck` do not;
 a later successful kill is the recovery path.
 

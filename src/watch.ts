@@ -71,7 +71,8 @@ export function startWatch(task: Task, contains: string[] = []): Watch | undefin
 			cursor,
 			lineStart: cursor,
 			line: Buffer.alloc(0),
-			dropping: cursor > 0,
+			// A window starting just after LF already begins with a complete line.
+			dropping: cursor > 0 && view.read(cursor - 1, cursor)[0] !== 0x0a,
 			ambiguousLf: false,
 			seq: 0,
 			lastSentSeq: 0,

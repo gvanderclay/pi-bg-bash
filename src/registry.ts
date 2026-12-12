@@ -48,6 +48,8 @@ export type Task = {
 	completion?: { content: string; sent: boolean; rearm?: boolean };
 	holdId?: string;
 	killCallId?: string;
+	/** Prior successful top-level results can arrive out of order while the hold is pending. */
+	priorKillCalls?: Set<string>;
 	watch?: Watch;
 	command: string;
 	cwd: string;

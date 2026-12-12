@@ -14,6 +14,10 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A repeated successful `bash_kill` no longer prevents observation of an
+  earlier successful result from releasing the task's hold.
+- `bash_watch` keeps the first complete line when the last 256 KiB of a log
+  start immediately after a newline. It still skips a partial first line.
 - Retire each process group once it is seen empty or a later launch reuses
   its PID. An old task can no longer stop that replacement or exempt it from
   session cleanup. The log-limit test “records the pid as empty after a limit
