@@ -52,6 +52,14 @@ instead of hanging it.
   killed with the `__PI_BG_LIMIT__` marker). `PI_BG_BASH_GRACE_MS` shortens the
   kill's grace period.
 
+## Log benchmark
+
+Run `node scripts/benchmark-logs.mjs` to compare successive `bash_output`
+pages on 1, 16 and 96 MiB synthetic logs. It checks each page and cursor
+against the previous single-member gzip format and reports median page time,
+compression time and archive size. Timing varies by machine and stays out of
+CI. The tests check which blocks a read touches.
+
 ## Pull requests
 
 Every change reaches `main` through a pull request, and CI must pass before it

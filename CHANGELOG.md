@@ -6,6 +6,12 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `bash_output` and `/bg` now decompress only the parts of a finished log
+  needed for a page or tail. Logs remain ordinary `.log.gz` files. The
+  in-memory index survives `/reload`.
+
 ### Fixed
 
 - `bash_output` with `latest: true` counts skipped raw bytes correctly when

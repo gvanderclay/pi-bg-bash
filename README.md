@@ -142,8 +142,12 @@ The rest of this README describes the behaviour in detail.
   at `bg-1` per Pi process, so a resumed session skips any id whose `.log` or
   `.log.gz` already exists. Once a task's completion message has been sent, the
   log is streamed through `node:zlib` to `<id>.log.gz` (0600) and the plain file
-  is deleted; `bash_output` and the completion tail read it transparently. A
-  task is killed, with the message `killed (log limit passed)` and a
+  is deleted. The archive is a standard gzip file made of independent 64 KiB
+  blocks. The task keeps their compressed offsets in memory across `/reload`
+  so `bash_output` and `/bg` can read a page or tail without inflating the
+  entire log. A log compressed by an older version before `/reload` still
+  works without an index. A task is killed, with the message
+  `killed (log limit passed)` and a
   `__PI_BG_LIMIT__` marker ending its log, once its log passes 100 MiB; the size
   is checked four times a second, so a runaway is stopped just past the limit.
   `PI_BG_BASH_LOG_LIMIT_BYTES` lowers the limit for the contract test. At
