@@ -16,18 +16,26 @@ import {
 export let clock: ReturnType<typeof fakeClock>;
 export let procs: FakeProcesses;
 
-beforeEach(() => {
+function install() {
 	procs = fakeProcesses();
 	clock = fakeClock();
-});
+}
 
-afterEach(() => {
-	clock.restore();
+function restore() {
 	resetRegistry();
+	clock.restore();
 	restoreProcesses();
-});
+}
 
+beforeEach(install);
+afterEach(restore);
 after(cleanup);
+
+/** Isolate generated scenarios. On Node 22 an interval cleared in its own callback can keep firing. */
+export function resetScenario(): void {
+	restore();
+	install();
+}
 
 /** A real temporary log with a fake writer. */
 export async function fixture() {

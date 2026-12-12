@@ -45,7 +45,9 @@ export function logTail(task: Task, maxLines = TAIL_LINES, maxBytes = TAIL_BYTES
 		debugError("log-tail", error, { task: task.id, log: task.logPath });
 		return { text: "(log unavailable)", cut: false };
 	}
-	const lines = sanitize(fromCharacterBoundary(buffer).toString("utf8")).replace(/\n$/, "").split("\n");
+	// At offset zero a leading continuation byte is invalid input, not a cut character.
+	if (size > READ_WINDOW) buffer = fromCharacterBoundary(buffer);
+	const lines = sanitize(buffer.toString("utf8")).replace(/\n$/, "").split("\n");
 	const tail = lines.slice(-maxLines).join("\n");
 	const bytes = Buffer.from(tail, "utf8");
 	const cut = size > READ_WINDOW || lines.length > maxLines || bytes.length > maxBytes;
@@ -122,7 +124,9 @@ export function joinLines(command: string): string {
 /** A command on one line (newlines shown as ⏎), cut to 200 characters. */
 export function oneLine(command: string): string {
 	const line = joinLines(command);
-	return line.length > 200 ? `${line.slice(0, 200)}…` : line;
+	// Unicode mode counts code points. Only append an ellipsis if there is a 201st.
+	const prefix = /^(.{200})./su.exec(line);
+	return prefix === null ? line : `${prefix[1]}…`;
 }
 
 /** The completion text: id, command, state, runtime and the output's last lines. */

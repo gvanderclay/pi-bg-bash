@@ -14,8 +14,7 @@ import {
 } from "../src/watch.ts";
 import { deliverOutput } from "../src/watch-events.ts";
 import { observe } from "./agent.ts";
-import { fixture } from "./behaviour.ts";
-import { resetRegistry } from "./harness.ts";
+import { fixture, resetScenario } from "./behaviour.ts";
 
 const token = fc.constantFrom(
 	{ raw: Buffer.from("α"), text: "α" },
@@ -34,12 +33,12 @@ const line = fc.array(token, { maxLength: 12 }).map((tokens) => ({
 
 it("emits each matching LF line once with its original byte range, across split writes and repeated scans", async () => {
 	await fc.assert(
-		fc.asyncProperty(
-			fc.array(line, { minLength: 1, maxLength: 14 }),
-			fc.integer({ min: 1, max: 20 }),
-			fc.boolean(),
-			async (lines, stride, filter) => {
-				try {
+		fc
+			.asyncProperty(
+				fc.array(line, { minLength: 1, maxLength: 14 }),
+				fc.integer({ min: 1, max: 20 }),
+				fc.boolean(),
+				async (lines, stride, filter) => {
 					const { task, proc } = await fixture();
 					const contains = filter ? ["α", "a"] : [];
 					const watch = startWatch(task, contains);
@@ -72,45 +71,45 @@ it("emits each matching LF line once with its original byte range, across split 
 					assert.deepEqual(watch.pending, expected);
 					assert.equal(watch.cursor, size);
 					assert.equal(task.readPosition, 0);
-				} finally {
-					resetRegistry();
-				}
-			},
-		),
+				},
+			)
+			.afterEach(resetScenario),
 		{ seed: 41003, numRuns: 70 },
 	);
 });
 
 it("discards only a cut first line when the replay window starts at or near a newline", async () => {
 	await fc.assert(
-		fc.asyncProperty(fc.integer({ min: 1, max: 60 }), fc.boolean(), async (prefixLength, aligned) => {
-			const { task, proc } = await fixture();
-			const prefix = Buffer.alloc(prefixLength, 0x61);
-			if (aligned) prefix[prefix.length - 1] = 0x0a;
-			proc.write(prefix);
-			proc.write("first\nsecond\n".padEnd(WATCH_BACKLOG_BYTES, "x"));
-			const watch = startWatch(task);
-			assert.ok(watch);
-			scanWatch(task, 13);
-			assert.deepEqual(
-				watch.pending.map((x) => x.text),
-				aligned ? ["first", "second"] : ["second"],
-			);
-			assert.equal(watch.skippedBytes, prefixLength + (aligned ? 0 : 6));
-			assert.equal(watch.pending[0].from_byte, watch.skippedBytes);
-		}),
+		fc
+			.asyncProperty(fc.integer({ min: 1, max: 60 }), fc.boolean(), async (prefixLength, aligned) => {
+				const { task, proc } = await fixture();
+				const prefix = Buffer.alloc(prefixLength, 0x61);
+				if (aligned) prefix[prefix.length - 1] = 0x0a;
+				proc.write(prefix);
+				proc.write("first\nsecond\n".padEnd(WATCH_BACKLOG_BYTES, "x"));
+				const watch = startWatch(task);
+				assert.ok(watch);
+				scanWatch(task, 13);
+				assert.deepEqual(
+					watch.pending.map((x) => x.text),
+					aligned ? ["first", "second"] : ["second"],
+				);
+				assert.equal(watch.skippedBytes, prefixLength + (aligned ? 0 : 6));
+				assert.equal(watch.pending[0].from_byte, watch.skippedBytes);
+			})
+			.afterEach(resetScenario),
 		{ seed: 41004, numRuns: 25 },
 	);
 });
 
 it("accounts for every accepted or dropped line and stays within both queue and message caps", async () => {
 	await fc.assert(
-		fc.asyncProperty(
-			fc.integer({ min: 2, max: 90 }),
-			fc.integer({ min: 1, max: 16 * 1024 }),
-			fc.constantFrom("x", "\t", '"', "\\"),
-			async (count, width, char) => {
-				try {
+		fc
+			.asyncProperty(
+				fc.integer({ min: 2, max: 90 }),
+				fc.integer({ min: 1, max: 16 * 1024 }),
+				fc.constantFrom("x", "\t", '"', "\\"),
+				async (count, width, char) => {
 					const { s, task, proc } = await fixture();
 					const watch = startWatch(task);
 					assert.ok(watch);
@@ -147,11 +146,9 @@ it("accounts for every accepted or dropped line and stays within both queue and 
 					assert.deepEqual(sent, expected);
 					assert.equal(watch.pendingBytes, 0);
 					assert.equal(task.readPosition, 0);
-				} finally {
-					resetRegistry();
-				}
-			},
-		),
+				},
+			)
+			.afterEach(resetScenario),
 		{ seed: 41005, numRuns: 36 },
 	);
 });

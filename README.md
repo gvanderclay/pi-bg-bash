@@ -168,10 +168,12 @@ The rest of this README describes the behaviour in detail.
   retried on a later tick. A task is registered only after its spawn resolves.
 - **Completion message:** one `pi.sendMessage` custom message per task,
   `deliverAs: "steer"`, `triggerTurn: true`, with the id, the command (on
-  one line, newlines shown as ` ⏎ `, cut to 200 characters), exit state
+  one line, newlines shown as ` ⏎ `, cut to 200 Unicode code points), exit state
   (`exited (code N)`, `killed (timed out)`, `killed (killed by user)`,
   `killed (log limit passed)`, or `exit unknown`, the same wording as
   `bash_tasks`), runtime and the last 20 lines of output, capped at 4 KiB.
+  Invalid UTF-8 in the tail appears as replacement characters, including at
+  the beginning of the log.
   When the cap cut the output, its label says so and names `bash_output <id>`,
   which reads the whole log since the completion message never moves the read
   position. A busy agent gets the message when its current turn ends, before
@@ -510,7 +512,7 @@ durable scheduler, cross-session subscription or automatic forge action.
   place), and never moves `bash_output`'s read position. The list refreshes
   every second too, keeping the selected task. `x` asks `Kill <id>?` (for a
   finished task, `Stop what <id> left running?`), showing the command on one
-  line (newlines as `⏎`, cut to 200 characters), and on yes runs the group kill:
+  line (newlines as `⏎`, cut to 200 Unicode code points), and on yes runs the group kill:
   a running task gets the completion message saying `killed by user`, a finished
   one has what it left running stopped, and you are told what happened. Esc in
   the output goes back to the list, which comes back after a kill too, with the

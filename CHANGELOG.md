@@ -14,6 +14,9 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The completion tail keeps replacement characters for invalid bytes at the
+  beginning of a log. Command previews now count 200 Unicode code points
+  without splitting a surrogate pair.
 - A repeated successful `bash_kill` no longer prevents observation of an
   earlier successful result from releasing the task's hold.
 - `bash_watch` keeps the first complete line when the last 256 KiB of a log

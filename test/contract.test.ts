@@ -12,6 +12,7 @@ import { after, afterEach, describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
+import * as fc from "fast-check";
 
 import { launch } from "../src/launch.ts";
 import { realPort } from "../src/port.ts";
@@ -267,6 +268,21 @@ describe("a foreground command", () => {
 		const theirs = await createBashToolDefinition(root).execute("x", params, undefined, undefined, s.ctx as never);
 		assert.equal(text(ours), text(theirs as never));
 		assert.equal(text(ours), "before\n\n\nCommand exited with code 137");
+	});
+
+	it("self-signalled commands keep stdout and stderr without a wrapper job notice", async () => {
+		const s = session();
+		const builtin = createBashToolDefinition(root);
+		await fc.assert(
+			fc.asyncProperty(fc.constantFrom("KILL", "TERM"), fc.nat(999), fc.boolean(), async (signal, n, stderr) => {
+				const command = `echo record-${n}${stderr ? " >&2" : ""}; kill -${signal} $$`;
+				const ours = await s.toolCall("bash", { command });
+				const theirs = await builtin.execute("x", { command }, undefined, undefined, s.ctx as never);
+				assert.equal(text(ours), text(theirs as never));
+				assert.equal(text(ours), `record-${n}\n\n\nCommand exited with code ${signal === "KILL" ? 137 : 143}`);
+			}),
+			{ seed: 1001, numRuns: 8 },
+		);
 	});
 
 	it("starting with sleep is never promoted", async () => {
