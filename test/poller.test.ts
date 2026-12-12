@@ -3,35 +3,12 @@
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 
 import { getRegistry } from "../src/registry.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	gzipped,
-	resetRegistry,
-	restoreProcesses,
-	session,
-	start,
-	text,
-} from "./harness.ts";
-
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
+import { clock, procs } from "./behaviour.ts";
+import { gzipped, resetRegistry, session, start, text } from "./harness.ts";
 
 /** Make the log unreadable for the duration of `body`. */
 async function unreadable(logPath: string, body: () => Promise<void>): Promise<void> {

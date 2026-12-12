@@ -5,25 +5,12 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { processPort, setProcessPort } from "../src/port.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	gzipped,
-	resetRegistry,
-	restoreProcesses,
-	session,
-	start,
-	stateHome,
-	text,
-} from "./harness.ts";
+import { clock, procs } from "./behaviour.ts";
+import { gzipped, session, start, stateHome, text } from "./harness.ts";
 
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
 const dir = join(stateHome, "pi-bg");
 const logFile = join(dir, "debug.log");
 const gen = (n: number) => `${logFile}.${n}.gz`;
@@ -31,16 +18,10 @@ const MIB = 1024 * 1024;
 
 beforeEach(() => {
 	rmSync(dir, { recursive: true, force: true });
-	procs = fakeProcesses();
-	clock = fakeClock();
 });
 afterEach(() => {
 	delete process.env.PI_BG_BASH_DEBUG;
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
 });
-after(cleanup);
 
 type Line = { t: string; event: string; [key: string]: unknown };
 const lines = (): Line[] =>

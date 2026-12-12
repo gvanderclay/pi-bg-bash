@@ -16,44 +16,18 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { ownerPid } from "../src/launch.ts";
 import { openView } from "../src/logview.ts";
 import { processPort, setProcessPort } from "../src/port.ts";
 import { getRegistry, POLL_MS } from "../src/registry.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	gzipped,
-	resetRegistry,
-	restoreProcesses,
-	type Session,
-	session,
-	start,
-	stateHome,
-	text,
-} from "./harness.ts";
-
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
+import { clock, finished, out, procs, seq, seqLines } from "./behaviour.ts";
+import { gzipped, type Session, session, start, stateHome, text } from "./harness.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const gzPath = (s: Session, id: string) => join(s.logDir(), `${id}.log.gz`);
 const plainPath = (s: Session, id: string) => join(s.logDir(), `${id}.log`);
-const out = (s: Session, params: object) => s.toolCall("bash_output", params);
 
 /** Set a path's access and modification times to `days` days ago. */
 function aged(path: string, days: number): void {
@@ -61,19 +35,7 @@ function aged(path: string, days: number): void {
 	utimesSync(path, then, then);
 }
 
-const seq = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `${from + i}\n`).join("");
 const lines = (t: string) => t.split("\n").filter((l) => /^\d+$/.test(l));
-const seqLines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
-
-/** Run a task to its end: it writes `output`, exits with `code`, and the poller reports it (and gzips the log). */
-async function finished(s: Session, output: string | Buffer, code = 0): Promise<string> {
-	const id = await start(s, "job");
-	procs.of(id).write(output);
-	procs.of(id).exit(code);
-	await clock.until(() => s.sent.length > 0);
-	await clock.until(() => gzipped(s, id));
-	return id;
-}
 
 describe("gzip after the completion message", () => {
 	it("gzipps the log, deletes the plain file, and points the registry at the gz", async () => {
@@ -108,6 +70,7 @@ describe("gzip after the completion message", () => {
 	it("bash_output pages a finished, gzipped task exactly as a plain log", async () => {
 		const s = session();
 		const id = await finished(s, seq(1, 4500));
+		await clock.until(() => gzipped(s, id));
 		assert.equal(existsSync(gzPath(s, id)), true);
 		const pages: string[] = [];
 		for (let i = 0; i < 10; i++) {
@@ -123,6 +86,7 @@ describe("gzip after the completion message", () => {
 	it("latest and filter work on a gzipped log", async () => {
 		const s = session();
 		const id = await finished(s, seq(1, 30));
+		await clock.until(() => gzipped(s, id));
 		// A filter over the whole gzipped log keeps only the matching lines.
 		const filtered = text(await out(s, { id, filter: "^2" }));
 		assert.deepEqual(lines(filtered), ["2", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"]);

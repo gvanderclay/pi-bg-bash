@@ -3,37 +3,13 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	gzipped,
-	resetRegistry,
-	restoreProcesses,
-	root,
-	session,
-	start,
-	text,
-} from "./harness.ts";
-
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
+import { clock, procs } from "./behaviour.ts";
+import { gzipped, root, session, start, text } from "./harness.ts";
 
 describe("bash with background: true", () => {
 	it("returns a task id without waiting for the command", async () => {

@@ -1,32 +1,10 @@
 // Deliberate contract change: elapsed time alone never promotes bash.
 // Fake processes + fake time only; no real long waits or model/provider calls.
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { getRegistry } from "../src/registry.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	resetRegistry,
-	restoreProcesses,
-	session,
-	start,
-	text,
-} from "./harness.ts";
-
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
+import { clock, procs } from "./behaviour.ts";
+import { session, start, text } from "./harness.ts";
 
 describe("ordinary bash never automatically backgrounds", () => {
 	it("waits beyond the former 120s threshold, returns normal output/exit, and sends no completion notice", async () => {

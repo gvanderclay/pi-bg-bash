@@ -8,18 +8,11 @@ import { gzipLog } from "../src/logs.ts";
 import { openView } from "../src/logview.ts";
 import { logTail } from "../src/notify.ts";
 import { type OutputOptions, readOutput } from "../src/output.ts";
-import { getRegistry, type Task } from "../src/registry.ts";
+import type { Task } from "../src/registry.ts";
 import { sanitize } from "../src/sanitize.ts";
-import { procs } from "./behaviour.ts";
-import { session, start } from "./harness.ts";
+import { fixture } from "./behaviour.ts";
 
 const width = DEFAULT_MAX_BYTES;
-
-async function job() {
-	const s = session();
-	const id = await start(s, "producer");
-	return { task: getRegistry().tasks.get(id)!, proc: procs.of(id) };
-}
 
 function latest(task: Task, skipped: number, expected: string, unread = 0) {
 	const page = readOutput(task, { latest: true });
@@ -30,7 +23,7 @@ function latest(task: Task, skipped: number, expected: string, unread = 0) {
 }
 
 it("latest reports the two skipped bytes even if a single bad byte expands to three", async () => {
-	const { task, proc } = await job();
+	const { task, proc } = await fixture();
 	proc.write(Buffer.from(`x\n${"a\n".repeat(DEFAULT_MAX_LINES - 1)}\xff\n`, "latin1"));
 	latest(task, 2, `${"a\n".repeat(DEFAULT_MAX_LINES - 1)}\ufffd`);
 });
@@ -55,7 +48,7 @@ it("latest counts the raw lines omitted at the line cap, from any prior cursor",
 			fc.integer({ min: -2, max: 7 }),
 			fc.boolean(),
 			async (prior, unit, extra, running) => {
-				const { task, proc } = await job();
+				const { task, proc } = await fixture();
 				proc.write(Buffer.concat([prior, Buffer.of(10)]));
 				readOutput(task, {});
 				const line = Buffer.concat([unit, Buffer.of(10)]);
@@ -75,7 +68,7 @@ it("latest counts the raw lines omitted at the line cap, from any prior cursor",
 it("latest on a long line counts raw bytes even when truncation falls inside a decoded character", async () => {
 	await fc.assert(
 		fc.asyncProperty(token, fc.integer({ min: 0, max: 5 }), fc.boolean(), async (unit, extra, lf) => {
-			const { task, proc } = await job();
+			const { task, proc } = await fixture();
 			const text = unit.toString();
 			const keep = Math.floor((width - extra) / Buffer.byteLength(text));
 			const count = keep + 55;
@@ -89,7 +82,7 @@ it("latest on a long line counts raw bytes even when truncation falls inside a d
 });
 
 it("latest keeps the last complete lines when the unfinished one occupies the read window", async () => {
-	const { task, proc } = await job();
+	const { task, proc } = await fixture();
 	proc.write(`first\nsecond\n${"z".repeat(width)}`);
 	latest(task, 0, "first\nsecond", width);
 	proc.write("\n");
@@ -102,7 +95,7 @@ it("oldest pages partition a finished byte stream without splitting a UTF-8 sequ
 			fc.uint8Array({ minLength: 3, maxLength: 72 }),
 			fc.integer({ min: -3, max: 3 }),
 			async (pattern, extra) => {
-				const { task, proc } = await job();
+				const { task, proc } = await fixture();
 				const raw = Buffer.alloc(width * 2 + extra).fill(pattern);
 				proc.write(raw);
 				proc.exit(3);
@@ -151,7 +144,7 @@ it("plain and gzip give identical bytes, tails, filtered pages and cursors with 
 				maxLength: 5,
 			}),
 			async (pattern, shift, options) => {
-				const { task, proc } = await job();
+				const { task, proc } = await fixture();
 				const before = Buffer.alloc(65536 + shift).fill(pattern);
 				const after = Buffer.from("late 🌱\n".repeat(6000));
 				proc.write(before);

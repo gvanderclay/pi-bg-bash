@@ -1,45 +1,20 @@
 // Behaviour tests: fake processes and fake time only.
 import assert from "node:assert/strict";
 import { rmSync, truncateSync } from "node:fs";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { getRegistry } from "../src/registry.ts";
 import { closeWatch, scanWatch, WATCH_PENDING_BYTES, WATCH_PENDING_LINES } from "../src/watch.ts";
 import { outputState } from "../src/watch-events.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	resetRegistry,
-	restoreProcesses,
-	type Session,
-	session,
-	start,
-	text,
-} from "./harness.ts";
+import { observe } from "./agent.ts";
+import { clock, procs } from "./behaviour.ts";
+import { type Session, session, start, text } from "./harness.ts";
 
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
 const outputs = (s: Session) => s.sent.filter((sent) => sent.message.customType === "pi-bg-bash-output");
 const records = (content: string) =>
 	content
 		.split("\n")
 		.filter((line) => line.startsWith("{"))
 		.map((line) => JSON.parse(line));
-const observe = (s: Session) =>
-	s.emit("context_with_system", {
-		messages: s.sent.map(({ message }) => ({ role: "custom", ...message })),
-	});
 
 describe("native output subscription", () => {
 	it("a missing final log cannot turn a successful kill into a tool failure", async () => {

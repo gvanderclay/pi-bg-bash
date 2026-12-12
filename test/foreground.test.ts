@@ -6,36 +6,14 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { after, afterEach, beforeEach, describe, it, mock } from "node:test";
+import { describe, it, mock } from "node:test";
 
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 
 import { foregroundRuns } from "../src/foreground.ts";
 import { getRegistry } from "../src/registry.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	resetRegistry,
-	restoreProcesses,
-	root,
-	session,
-	text,
-} from "./harness.ts";
-
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
+import { clock, procs } from "./behaviour.ts";
+import { root, session, text } from "./harness.ts";
 
 /** Let the call get as far as launching, and return its fake process. */
 async function launched(index = 0) {

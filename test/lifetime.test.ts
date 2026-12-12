@@ -3,36 +3,13 @@
 // watch is a separate detached watcher process outside the task's group (see
 // `launch.ts` `WATCH` and spec Q34); it is exercised by the contract tests.
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
 import { foregroundRuns } from "../src/foreground.ts";
 import { processPort } from "../src/port.ts";
 import { getRegistry } from "../src/registry.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	keys,
-	resetRegistry,
-	restoreProcesses,
-	session,
-	start,
-	text,
-} from "./harness.ts";
-
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
+import { clock, procs } from "./behaviour.ts";
+import { keys, session, start, text } from "./harness.ts";
 
 describe("/reload", () => {
 	it("leaves a running task alive, listed in the new registration, and reports it once through the new one", async () => {
