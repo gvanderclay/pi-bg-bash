@@ -4,8 +4,8 @@ import { it } from "node:test";
 import * as fc from "fast-check";
 import { processPort, setProcessPort } from "../src/port.ts";
 import { getRegistry } from "../src/registry.ts";
-import { clock, fixture, procs } from "./behaviour.ts";
-import { resetRegistry, session, start } from "./harness.ts";
+import { clock, fixture, procs, resetScenario } from "./behaviour.ts";
+import { session, start } from "./harness.ts";
 
 const shutdown = fc.constantFrom(...(["quit", "new", "fork", "resume"] as const));
 
@@ -21,13 +21,13 @@ function assertEmpty() {
 
 it("only the current launch owns a reused PID, across every exit path and reload", async () => {
 	await fc.assert(
-		fc.asyncProperty(
-			fc.constantFrom("exit", "leftover", "unknown", "kill"),
-			fc.boolean(),
-			fc.boolean(),
-			shutdown,
-			async (how, reload, own, reason) => {
-				try {
+		fc
+			.asyncProperty(
+				fc.constantFrom("exit", "leftover", "unknown", "kill"),
+				fc.boolean(),
+				fc.boolean(),
+				shutdown,
+				async (how, reload, own, reason) => {
 					const { s, task, proc } = await fixture();
 					if (how === "exit" || how === "leftover") proc.exit(7, { child: how === "leftover" });
 					if (how === "unknown") proc.die();
@@ -49,25 +49,23 @@ it("only the current launch owns a reused PID, across every exit path and reload
 						assert.equal(replacement.groupAlive(), false);
 					}
 					assertEmpty();
-				} finally {
-					resetRegistry();
-				}
-			},
-		),
+				},
+			)
+			.afterEach(resetScenario),
 		{ seed: 47001, numRuns: 64 },
 	);
 });
 
 it("overlapping kills and shutdown share one escalation, including for leftover children", async () => {
 	await fc.assert(
-		fc.asyncProperty(
-			fc.boolean(),
-			fc.boolean(),
-			fc.boolean(),
-			fc.integer({ min: 1, max: 5 }),
-			shutdown,
-			async (left, ignores, stuck, count, reason) => {
-				try {
+		fc
+			.asyncProperty(
+				fc.boolean(),
+				fc.boolean(),
+				fc.boolean(),
+				fc.integer({ min: 1, max: 5 }),
+				shutdown,
+				async (left, ignores, stuck, count, reason) => {
 					const { s, task, proc } = await fixture();
 					proc.ignoresTerm = ignores;
 					proc.unkillable = stuck;
@@ -84,11 +82,9 @@ it("overlapping kills and shutdown share one escalation, including for leftover 
 					assert.equal(proc.groupAlive(), ignores && stuck);
 					assert.equal(s.sent.length, 0);
 					assertEmpty();
-				} finally {
-					resetRegistry();
-				}
-			},
-		),
+				},
+			)
+			.afterEach(resetScenario),
 		{ seed: 47002, numRuns: 48 },
 	);
 });

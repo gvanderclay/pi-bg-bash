@@ -4,9 +4,10 @@ import { beforeEach, it } from "node:test";
 
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import * as fc from "fast-check";
 
 import { getRegistry } from "../src/registry.ts";
-import { clock, procs } from "./behaviour.ts";
+import { clock, procs, resetScenario } from "./behaviour.ts";
 import { type Session, session, start } from "./harness.ts";
 
 /** The theme Pi passes; its own renderer draws through the global one `initTheme` sets up. */
@@ -51,4 +52,38 @@ it("a background call's row shows when the task started instead of Pi's Took, an
 it("a row whose call started no task keeps Pi's own rendering", () => {
 	const lines = rowLines(session(), "hi", { toolCallId: "other", state: {}, invalidate: () => {} });
 	assert.ok(!lines.some((line) => line.startsWith("Running")), lines.join("\n"));
+});
+
+it("repeated renders never tick a running row and request exactly one refresh at the end", async () => {
+	await fc.assert(
+		fc
+			.asyncProperty(
+				fc.array(fc.integer({ min: 1, max: 61000 }), { minLength: 1, maxLength: 6 }),
+				fc.nat(255),
+				async (steps, code) => {
+					const s = session();
+					const id = await start(s, "job");
+					const task = getRegistry().tasks.get(id);
+					assert.ok(task?.toolCallId);
+					let invalidations = 0;
+					const context = { toolCallId: task.toolCallId, state: {}, invalidate: () => invalidations++ };
+					const render = () => rowLines(s, "Started", context);
+					const original = render();
+					for (const elapsed of steps) {
+						await clock.tickMs(elapsed);
+						assert.deepEqual(render(), original);
+						assert.equal(invalidations, 0);
+					}
+					procs.of(id).exit(code, { child: true });
+					await clock.until(() => task.state === "exited");
+					const finished = render();
+					assert.ok(finished.at(-1)?.startsWith(`Exited (code ${code}) after `));
+					await clock.tick(3);
+					assert.deepEqual(render(), finished);
+					assert.equal(invalidations, 1);
+				},
+			)
+			.afterEach(resetScenario),
+		{ seed: 33001, numRuns: 24 },
+	);
 });

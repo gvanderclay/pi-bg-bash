@@ -5,8 +5,8 @@ import { it } from "node:test";
 import * as fc from "fast-check";
 import { getRegistry } from "../src/registry.ts";
 import { end, host, observe, ready, settle } from "./agent.ts";
-import { clock, procs } from "./behaviour.ts";
-import { resetRegistry, session, start } from "./harness.ts";
+import { clock, procs, resetScenario } from "./behaviour.ts";
+import { session, start } from "./harness.ts";
 
 const output = 1;
 const terminal = 2;
@@ -77,7 +77,7 @@ async function trace(steps: Step[]) {
 	try {
 		await checkTrace(steps);
 	} finally {
-		resetRegistry();
+		resetScenario();
 	}
 }
 
@@ -113,14 +113,14 @@ it("preserves notification identity and hold readiness across longer runs with f
 
 it("any successful kill result counts, even when nested, repeated or followed by an outer tool error", async () => {
 	await fc.assert(
-		fc.asyncProperty(
-			fc.boolean(),
-			fc.boolean(),
-			fc.boolean(),
-			fc.boolean(),
-			fc.constantFrom(...outcomes),
-			async (leftover, stuck, first, isError, result) => {
-				try {
+		fc
+			.asyncProperty(
+				fc.boolean(),
+				fc.boolean(),
+				fc.boolean(),
+				fc.boolean(),
+				fc.constantFrom(...outcomes),
+				async (leftover, stuck, first, isError, result) => {
 					const s = session();
 					host(s);
 					const id = await start(s, "held", { hold: true });
@@ -146,11 +146,9 @@ it("any successful kill result counts, even when nested, repeated or followed by
 					assert.equal(ready(s), true);
 					assert.equal(getRegistry().tasks.get(id)?.priorKillCalls, undefined);
 					assert.equal(s.sent.length, 0);
-				} finally {
-					resetRegistry();
-				}
-			},
-		),
+				},
+			)
+			.afterEach(resetScenario),
 		{ seed: 41002, numRuns: 60 },
 	);
 });
