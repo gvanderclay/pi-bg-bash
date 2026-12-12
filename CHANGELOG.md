@@ -6,6 +6,13 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `bash_output` with `latest: true` counts skipped raw bytes correctly when
+  invalid UTF-8 expands during decoding. It reports `truncated` even if the
+  expansion hid the entire skip. A long unfinished line no longer hides
+  preceding complete lines that fit on the page.
+
 ## [0.7.1] - 2026-12-05
 
 ### Changed

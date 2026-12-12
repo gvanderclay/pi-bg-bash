@@ -3,6 +3,7 @@
 // which cuts it out wherever it sits), and moves the position only past what it
 // returned. A running task's half-written last line is withheld until
 // its newline arrives.
+import { isUtf8 } from "node:buffer";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } from "@earendil-works/pi-coding-agent";
 
 import { openView, type View } from "./logview.ts";
@@ -14,16 +15,31 @@ const NEWLINE = 0x0a;
 
 export type OutputOptions = { latest?: boolean; filter?: string };
 
-/** Drop bytes from the end so the buffer does not finish inside a multi-byte character. */
-function wholeCharacters(buffer: Buffer): Buffer {
-	let end = buffer.length;
-	let i = end;
-	while (i > 0 && end - i < 3 && (buffer[i - 1] & 0xc0) === 0x80) i--; // continuation bytes
-	if (i > 0 && buffer[i - 1] >= 0xc0) {
-		const need = buffer[i - 1] >= 0xf0 ? 4 : buffer[i - 1] >= 0xe0 ? 3 : 2;
-		if (end - (i - 1) < need) end = i - 1; // the last character is cut
+/**
+ * The raw byte offset of a cut between decoded characters. Invalid bytes
+ * can each become a three-byte replacement character. In that case find the
+ * longest raw prefix of the requested UTF-16 length. Extending a prefix never
+ * reduces that length, even as an incomplete character becomes a complete one.
+ */
+function rawOffset(bytes: Buffer, text: string, units: number): number {
+	if (units === 0) return 0;
+	if (isUtf8(bytes)) return Buffer.byteLength(text.slice(0, units));
+	let low = units;
+	let high = bytes.length;
+	while (low < high) {
+		const mid = Math.ceil((low + high) / 2);
+		if (bytes.toString("utf8", 0, mid).length <= units) low = mid;
+		else high = mid - 1;
 	}
-	return buffer.subarray(0, end);
+	return low;
+}
+
+/** Withhold only a possible unfinished UTF-8 character on a live stream. */
+function wholeCharacters(bytes: Buffer): Buffer {
+	const tail = bytes.subarray(-3);
+	const complete = new TextDecoder("utf-8", { ignoreBOM: true }).decode(tail, { stream: true });
+	const length = rawOffset(tail, tail.toString("utf8"), complete.length);
+	return bytes.subarray(0, bytes.length - tail.length + length);
 }
 
 /** Keep the lines of `text` that match `filter`; reports how many were kept of how many. */
@@ -95,10 +111,11 @@ function takeLines(buffer: Buffer): { text: string; used: number } {
 	let used = 0;
 	let lines = 0;
 	let decoded = 0;
+	const valid = isUtf8(buffer);
 	while (used < buffer.length && lines < DEFAULT_MAX_LINES) {
 		const newline = buffer.indexOf(NEWLINE, used);
 		const lineEnd = newline < 0 ? buffer.length : newline + 1;
-		const size = Buffer.byteLength(buffer.subarray(used, lineEnd).toString("utf8"));
+		const size = valid ? lineEnd - used : Buffer.byteLength(buffer.toString("utf8", used, lineEnd));
 		if (decoded + size > DEFAULT_MAX_BYTES) {
 			if (lines === 0) used = fitPrefix(buffer.subarray(0, lineEnd));
 			break;
@@ -107,19 +124,17 @@ function takeLines(buffer: Buffer): { text: string; used: number } {
 		used = lineEnd;
 		lines++;
 	}
-	const text = buffer.subarray(0, used).toString("utf8");
+	const text = buffer.toString("utf8", 0, used);
 	return { text: text.endsWith("\n") ? text.slice(0, -1) : text, used };
 }
 
 /** The longest whole-character prefix of `line` that decodes to at most `DEFAULT_MAX_BYTES`. */
 function fitPrefix(line: Buffer): number {
-	let length = Math.min(line.length, DEFAULT_MAX_BYTES);
-	for (;;) {
-		length = wholeCharacters(line.subarray(0, length)).length;
-		const decoded = Buffer.byteLength(line.subarray(0, length).toString("utf8"));
-		if (decoded <= DEFAULT_MAX_BYTES || length <= 1) return Math.max(length, 1);
-		length = Math.min(length - 1, Math.floor((length * DEFAULT_MAX_BYTES) / decoded));
-	}
+	const text = line.toString("utf8");
+	const encoded = Buffer.from(text);
+	let end = DEFAULT_MAX_BYTES;
+	while ((encoded[end] & 0xc0) === 0x80) end--;
+	return rawOffset(line, text, encoded.toString("utf8", 0, end).length);
 }
 
 /** The oldest unread output: whole lines from `position`, capped by Pi's limits. */
@@ -144,46 +159,36 @@ function oldest(view: View, position: number, end: number, finished: boolean): P
 	};
 }
 
-/** The newest unread output: the last lines before `end`, never before `position`; the position moves to the end. */
+/** Include the optional final LF and enough lookbehind for a four-byte character. */
+const TAIL_WINDOW: number = DEFAULT_MAX_BYTES + 1 + 3;
+
+/** Find the newest complete lines. A single oversized line still makes progress. */
 function newest(view: View, position: number, end: number, finished: boolean): Page {
-	const start = Math.max(position, end - DEFAULT_MAX_BYTES - 1);
+	let start = Math.max(position, end - TAIL_WINDOW);
 	let buffer = view.read(start, end);
-	let offset = start;
-	// A window with no newline at all (a progress meter, a blob) has no whole line to
-	// keep: cut it at a character boundary instead, like the oldest path.
-	let blob = false;
-	if (start > position) {
-		// The first line may be cut: drop it.
-		const firstNewline = buffer.indexOf(NEWLINE);
-		// A newline only at the very end leaves no whole line either.
-		if (firstNewline < 0 || firstNewline === buffer.length - 1) {
-			blob = true;
-			let skip = 0;
-			while (skip < buffer.length && skip < 3 && (buffer[skip] & 0xc0) === 0x80) skip++; // start of a cut character
-			offset += skip;
-			buffer = buffer.subarray(skip);
-		} else {
-			offset += firstNewline + 1;
-			buffer = buffer.subarray(firstNewline + 1);
+	if (!finished) {
+		const complete = buffer.lastIndexOf(NEWLINE) + 1;
+		if (buffer.length - complete > DEFAULT_MAX_BYTES + 1) buffer = wholeCharacters(buffer);
+		else if (complete === 0) return { text: "", next: position };
+		else if (complete < buffer.length) {
+			// A partial line can push complete lines out of the first window.
+			const next = start + complete;
+			if (start === position) buffer = buffer.subarray(0, complete);
+			else {
+				start = Math.max(position, next - TAIL_WINDOW);
+				buffer = view.read(start, next);
+			}
 		}
 	}
-	if (!finished) {
-		const lastNewline = buffer.lastIndexOf(NEWLINE);
-		if (blob) buffer = wholeCharacters(buffer);
-		else if (lastNewline < 0) return { text: "", next: position };
-		else buffer = buffer.subarray(0, lastNewline + 1);
-	}
-	const next = offset + buffer.length;
 	const text = buffer.toString("utf8");
-	const capped = truncateTail(text.endsWith("\n") ? text.slice(0, -1) : text, {
-		maxLines: DEFAULT_MAX_LINES,
-		maxBytes: DEFAULT_MAX_BYTES,
-	});
-	const returnedStart = next - Buffer.byteLength(capped.content) - (text.endsWith("\n") ? 1 : 0);
-	const skipped = Math.max(0, returnedStart - position);
+	const capped = truncateTail(text, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES });
+	// Pi removes the final LF when it truncates. Drop exactly one LF in either case.
+	const length = text.length - Number(text.endsWith("\n"));
+	const content = capped.truncated ? capped.content : text.slice(0, length);
+	const skipped = start - position + rawOffset(buffer, text, length - content.length);
 	return {
-		text: capped.content,
-		next,
+		text: content,
+		next: start + buffer.length,
 		note: skipped > 0 ? `[Skipped ${skipped} bytes of earlier unread output.]` : undefined,
 	};
 }

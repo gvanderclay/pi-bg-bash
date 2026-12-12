@@ -290,16 +290,20 @@ and nothing else changes. A failed write to the log is dropped, never raised.
 running or finished.
 
 - Returns the oldest unread output from the task's read position, capped like
-  Pi's `truncateHead` (`DEFAULT_MAX_LINES`, `DEFAULT_MAX_BYTES`), counted in raw bytes. When more
+  Pi's `truncateHead` (`DEFAULT_MAX_LINES`, `DEFAULT_MAX_BYTES`). When more
   is left it says "More remaining" and how many bytes; call again for the next
   page. The position moves only past what was returned, so calls never overlap.
-- A running task's half-written last line waits for its newline.
+- A running task's half-written last line waits for its newline. A line too
+  long for the read window can be returned in parts at character boundaries.
 - `latest: true` returns the newest *unread* output (`truncateTail` limits; the
   window never starts before the read position) and moves the position to the
-  end, noting any unread bytes it skipped. With nothing unread it returns
-  "(no new output)".
-- The position counts raw log bytes, so invalid UTF-8 does not lose lines. The
-  text returned is stripped (see above) after the page is cut from the raw log.
+  end of the returned page, reporting the exact number of earlier unread bytes
+  skipped. A pending partial line stays unread. With nothing unread it
+  returns "(no new output)".
+- The page limits apply to decoded text. Read positions, skipped bytes and
+  `unread_bytes` count raw bytes with the internal markers removed. This holds
+  even when decoding replaces one bad byte with a three-byte replacement
+  character. The text is stripped (see above) after the page is cut.
 - `filter` is a regex applied to the stripped lines returned, so escape codes
   do not break a match; the position still moves past every line read,
   matching or not.
