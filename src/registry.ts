@@ -35,6 +35,8 @@ export type TaskState = "running" | "exited" | "exit-unknown" | "killed";
  */
 export type KillReason = "killed by agent" | "killed by user" | "timed out" | "log limit passed";
 
+type StopResult = "killed" | "gone" | "stuck";
+
 export type Task = {
 	id: string;
 	ownerSessionId: string;
@@ -69,7 +71,7 @@ export type Task = {
 	/** When the poller kills the task: `startedAt` plus the background call's `timeout`. */
 	deadline?: number;
 	/** The group kill in progress, so a second request joins it. */
-	killing?: Promise<"killed" | "gone" | "stuck">;
+	killing?: Promise<StopResult>;
 	/** The kill of what an ended task left running, so a second request joins it. */
 	clearing?: Promise<Leftovers>;
 	/** Where `bash_output` will next read; the completion tail never moves it. */
@@ -201,7 +203,9 @@ export function ensurePoller(): void {
 }
 
 export function runningCount(registry = getRegistry()): number {
-	return [...registry.tasks.values()].filter((task) => task.state === "running").length;
+	let running = 0;
+	for (const task of registry.tasks.values()) if (task.state === "running") running++;
+	return running;
 }
 
 /** Footer: `bg: N` while N > 0 tasks run, cleared at 0. A stale context must not break the caller. */
@@ -230,8 +234,7 @@ export function adopt(task: Task): Task {
 function stopTimers(registry: Registry): void {
 	if (registry.poller !== undefined) clearInterval(registry.poller);
 	registry.poller = undefined;
-	if (registry.limitTimer !== undefined) clearInterval(registry.limitTimer);
-	registry.limitTimer = undefined;
+	stopLimitTimer(registry);
 }
 
 function stopLimitTimer(registry: Registry): void {
@@ -254,16 +257,15 @@ function startPollerIfNeeded(registry: Registry): void {
 function checkLogLimits(registry: Registry): void {
 	for (const task of registry.tasks.values()) {
 		if (task.state !== "running" || task.killing !== undefined) continue;
-		if (overLogLimit(task)) {
-			killForLogLimit(registry, task).catch((error) => debugError("log-limit-kill", error, taskFields(task)));
-		}
+		checkLimit(registry, task);
 	}
 	if (runningCount(registry) === 0) stopLimitTimer(registry);
 }
 
 /** A task the poller still has work for: running, or ended and not yet reported. */
 function hasPending(registry: Registry): boolean {
-	return outputPending() || [...registry.tasks.values()].some((task) => task.state === "running" || !task.notified);
+	for (const task of registry.tasks.values()) if (task.state === "running" || !task.notified) return true;
+	return outputPending();
 }
 
 /** Settle a running task if its marker appeared or its pid is gone. Updates the footer; never reports. */
@@ -304,11 +306,7 @@ function pollTask(registry: Registry, task: Task): void {
 	if (task.killing !== undefined) return; // the kill reports it
 	refresh(registry, task);
 	if (task.state === "running") {
-		if (overLogLimit(task)) {
-			// still running: the next tick asks again
-			killForLogLimit(registry, task).catch((error) => debugError("log-limit-kill", error, taskFields(task)));
-			return;
-		}
+		if (checkLimit(registry, task)) return;
 		if (task.deadline !== undefined && Date.now() >= task.deadline) {
 			debug("deadline", { ...taskFields(task), deadline: task.deadline });
 			// still running: the next tick asks again
@@ -334,7 +332,7 @@ export async function killTask(
 	task: Task,
 	reason: KillReason,
 	options: { notify: boolean },
-): Promise<"finished" | "gone" | "killed" | "stuck" | "cleared" | "leftover-stuck"> {
+): Promise<StopResult | "finished" | "cleared" | "leftover-stuck"> {
 	const registry = getRegistry();
 	debug("kill-request", { ...taskFields(task), reason, notify: options.notify, joined: task.killing !== undefined });
 	if (task.killing === undefined) {
@@ -349,14 +347,24 @@ export async function killTask(
 			debug("kill", { ...exitFields(task), reason, leftovers: left });
 			return left === "none" ? "finished" : left === "stopped" ? "cleared" : "leftover-stuck";
 		}
-		const stopping = stopGroup(registry, task, reason, options.notify);
-		task.killing = stopping;
-		const clear = () => {
-			task.killing = undefined;
-		};
-		stopping.then(clear, clear);
 	}
 	if (!options.notify) task.notified = true;
+	return stopOnce(registry, task, reason, options.notify);
+}
+
+/** The fast check and the poller must join the same stop as an explicit kill. */
+function checkLimit(registry: Registry, task: Task): boolean {
+	if (!overLogLimit(task)) return false;
+	stopOnce(registry, task, "log limit passed", true).catch((error) =>
+		debugError("log-limit-kill", error, taskFields(task)),
+	);
+	return true;
+}
+
+function stopOnce(registry: Registry, task: Task, reason: KillReason, notify: boolean): Promise<StopResult> {
+	task.killing ??= stopGroup(registry, task, reason, notify).finally(() => {
+		task.killing = undefined;
+	});
 	return task.killing;
 }
 
@@ -373,15 +381,32 @@ async function stopLeftovers(task: Task): Promise<Leftovers> {
 	return how === "gone" ? "none" : how === "stopped" ? "stopped" : "stuck";
 }
 
-async function stopGroup(
-	registry: Registry,
-	task: Task,
-	reason: KillReason,
-	notify: boolean,
-): Promise<"killed" | "gone" | "stuck"> {
-	const how = await killGroup(task.pid);
+/** Write the limit marker after the kill. A concurrent natural exit wins over the limit. */
+function recordLimit(task: Task): Marker | undefined {
+	try {
+		appendLimitMarker(task);
+	} catch (error) {
+		debugError("limit-marker", error, taskFields(task));
+	}
+	try {
+		return locateMarker(task);
+	} catch (error) {
+		debugError("locate-marker", error, taskFields(task));
+		return undefined;
+	}
+}
+
+/** Only a runaway log skips the grace period. All stops share settlement and notification. */
+async function stopGroup(registry: Registry, task: Task, reason: KillReason, notify: boolean): Promise<StopResult> {
+	const limited = reason === "log limit passed";
+	const how = await (limited ? killGroupNow(task.pid) : killGroup(task.pid));
+	const marker = limited ? recordLimit(task) : undefined;
+	if (limited && how !== "stuck") registry.emptyGroups.add(task.pid);
 	task.endedAt = Date.now();
-	if (how === "gone") {
+	if (marker !== undefined) {
+		task.state = "exited";
+		task.exitCode = marker.code;
+	} else if (how === "gone") {
 		task.state = "exit-unknown";
 	} else {
 		task.state = "killed";
@@ -398,62 +423,6 @@ async function stopGroup(
 		}
 	}
 	return how === "stopped" ? "killed" : how;
-}
-
-/**
- * Stop a task whose log passed the size limit: kill the group at once (SIGKILL) so
- * the marker ends the log, write the `__PI_BG_LIMIT__` marker, record the reason,
- * and report it as `killed (log limit passed)`. If the command wrote its own exit
- * marker while the kill was in flight, it is reported as `exited` with that code
- * instead. The kill is remembered on `task.killing` so later ticks do not start a
- * second one.
- */
-async function killForLogLimit(registry: Registry, task: Task): Promise<"killed" | "gone" | "stuck"> {
-	const stopping = (async () => {
-		const how = await killGroupNow(task.pid);
-		// Kill first, so whatever the command writes while dying stays before the marker.
-		try {
-			appendLimitMarker(task);
-		} catch (error) {
-			debugError("limit-marker", error, taskFields(task));
-			// the marker could not be written (EACCES, ENOSPC); the reason must survive without it
-		}
-		task.endedAt = Date.now();
-		// The command may have written its exit marker while the kill was in flight.
-		let marker: Marker | undefined;
-		try {
-			marker = locateMarker(task);
-		} catch (error) {
-			debugError("locate-marker", error, taskFields(task));
-			marker = undefined; // an unreadable log cannot supply one
-		}
-		if (marker !== undefined) {
-			task.state = "exited";
-			task.exitCode = marker.code;
-		} else if (how === "gone") {
-			task.state = "exit-unknown";
-		} else {
-			task.state = "killed";
-			task.reason = "log limit passed";
-		}
-		// A group known empty must never be signalled again: the pid may be reused.
-		if (how !== "stuck") registry.emptyGroups.add(task.pid);
-		updateFooter(registry);
-		debug("kill", { ...exitFields(task), reason: "log limit passed", outcome: how });
-		try {
-			notifyOnce(registry, task);
-		} catch (error) {
-			debugError("notify", error, taskFields(task));
-			// a later tick retries the message
-		}
-		return how === "gone" ? "gone" : how === "stuck" ? "stuck" : "killed";
-	})();
-	task.killing = stopping;
-	const clear = () => {
-		task.killing = undefined;
-	};
-	stopping.then(clear, clear);
-	return stopping;
 }
 
 /** One poller tick. A failure in one task never stops the others or the timer. */

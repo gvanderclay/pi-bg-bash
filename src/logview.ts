@@ -29,37 +29,41 @@ export function locateMarker(task: Task): Marker | undefined {
 	// consulted: a settled task may still gain an exit marker written during the
 	// kill's grace period, and that marker must be cut out of the view too.
 	if (task.logPath.endsWith(".gz")) return undefined;
-	const needle = markerNeedle(task.nonce);
-	const overlap = needle.length + TAIL;
 	const fd = openSync(task.logPath, "r");
 	try {
-		const size = fstatSync(fd).size;
-		let pos = task.scanFrom;
-		while (pos < size) {
-			const length = Math.min(CHUNK + overlap, size - pos);
-			const buffer = readRange(fd, pos, pos + length);
-			const index = buffer.indexOf(needle);
-			if (index >= 0) {
-				const rest = /^(\d+)\n/.exec(buffer.toString("latin1", index + needle.length, index + needle.length + TAIL));
-				if (rest !== null) {
-					const start = pos + index;
-					task.marker = { start, end: start + needle.length + rest[0].length, code: Number(rest[1]) };
-					return task.marker;
-				}
-				if (pos + length >= size) {
-					task.scanFrom = pos + index; // written but not finished: look again from here
-					return undefined;
-				}
-				// The window ends inside the marker: the next window starts before it and holds all of it.
-			}
-			if (pos + CHUNK >= size) break;
-			pos += CHUNK;
-		}
-		task.scanFrom = Math.max(task.scanFrom, size - overlap, 0);
-		return undefined;
+		return scanMarker(task, fd, fstatSync(fd).size);
 	} finally {
 		closeSync(fd);
 	}
+}
+
+/** Use the same file and size for marker discovery and the view containing it. */
+function scanMarker(task: Task, fd: number, size: number): Marker | undefined {
+	const needle = markerNeedle(task.nonce);
+	const overlap = needle.length + TAIL;
+	let pos = task.scanFrom;
+	while (pos < size) {
+		const length = Math.min(CHUNK + overlap, size - pos);
+		const buffer = readRange(fd, pos, pos + length);
+		const index = buffer.indexOf(needle);
+		if (index >= 0) {
+			const rest = /^(\d+)\n/.exec(buffer.toString("latin1", index + needle.length, index + needle.length + TAIL));
+			if (rest !== null) {
+				const start = pos + index;
+				task.marker = { start, end: start + needle.length + rest[0].length, code: Number(rest[1]) };
+				return task.marker;
+			}
+			if (pos + length >= size) {
+				task.scanFrom = pos + index; // written but not finished: look again from here
+				return undefined;
+			}
+			// The window ends inside the marker: the next window starts before it and holds all of it.
+		}
+		if (pos + CHUNK >= size) break;
+		pos += CHUNK;
+	}
+	task.scanFrom = Math.max(task.scanFrom, size - overlap, 0);
+	return undefined;
 }
 
 /** An open log with the marker cut out. */
@@ -67,6 +71,8 @@ export type View = {
 	/** Size of the log without the marker. */
 	size: number;
 	marker: Marker | undefined;
+	/** Whether a marker was removed at this virtual offset. */
+	cutAt(offset: number): boolean;
 	/** Bytes `[start, end)` of the view. */
 	read(start: number, end: number): Buffer;
 	close(): void;
@@ -80,7 +86,10 @@ export function openView(task: Task): View {
 		const size = fstatSync(fd).size;
 		const read = (start: number, end: number) => readRange(fd, start, end);
 		const close = () => closeSync(fd);
-		if (index === undefined) return viewFor(task, size, read, close);
+		if (index === undefined) {
+			if (task.marker === undefined) scanMarker(task, fd, size);
+			return viewFor(task, size, read, close);
+		}
 		if (size !== index.offsets.at(-1)) throw new Error("Compressed task log changed size");
 		return viewFor(task, index.size, (start, end) => readGzip(index, read, start, end), close);
 	} catch (error) {
@@ -107,7 +116,6 @@ type Region = { start: number; end: number };
 /** The regions the view cuts out, in file order: the exit marker and the log-limit marker. Both can be present. */
 function cutRegions(task: Task): Region[] {
 	const regions: Region[] = [];
-	locateMarker(task);
 	if (task.marker !== undefined) regions.push(task.marker);
 	if (task.limitMarker !== undefined) regions.push(task.limitMarker);
 	return regions.sort((a, b) => a.start - b.start);
@@ -126,6 +134,7 @@ function viewFor(
 	close: () => void,
 ): View {
 	const segments: { virtual: number; physical: number; length: number }[] = [];
+	const cuts: number[] = [];
 	let physical = 0;
 	let virtual = 0;
 	for (const cut of cutRegions(task)) {
@@ -134,12 +143,14 @@ function viewFor(
 			segments.push({ virtual, physical, length });
 			virtual += length;
 		}
+		cuts.push(virtual);
 		physical = Math.max(physical, cut.end);
 	}
 	if (physicalSize > physical) segments.push({ virtual, physical, length: physicalSize - physical });
 	return {
 		size: virtual + Math.max(physicalSize - physical, 0),
 		marker: task.marker,
+		cutAt: (offset) => cuts.includes(offset),
 		read(start, end) {
 			const parts: Buffer[] = [];
 			for (const segment of segments) {

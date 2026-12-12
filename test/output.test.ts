@@ -1,48 +1,13 @@
 // Behaviour tier: `bash_output` paging, `latest`, `filter` and the completion
 // tail, over the fake process table: the test writes each task's output and ends it.
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	resetRegistry,
-	restoreProcesses,
-	type Session,
-	session,
-	start,
-	text,
-} from "./harness.ts";
+import { clock, finished, out, procs, seq, seqLines } from "./behaviour.ts";
+import { session, start, text } from "./harness.ts";
 
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
-
-/** The text of `seq from to`. */
-const seq = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `${from + i}\n`).join("");
-/** Run a task to its end: it writes `output`, exits with `code`, and the poller reports it. */
-async function finished(s: Session, output: string | Buffer, code = 0): Promise<string> {
-	const id = await start(s, "job");
-	procs.of(id).write(output);
-	procs.of(id).exit(code);
-	await clock.until(() => s.sent.length > 0);
-	return id;
-}
-const out = (s: Session, params: object) => s.toolCall("bash_output", params);
 /** The output lines of a result: everything above the trailing bracketed notes. */
 const lines = (text: string) => text.split("\n").filter((l) => /^\d+$/.test(l) || /^[a-z]+\d*$/.test(l));
-const seqLines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
 
 describe("bash_output", () => {
 	it("returns consecutive, non-overlapping output from a task that is still printing", async () => {

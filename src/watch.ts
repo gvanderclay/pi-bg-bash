@@ -161,26 +161,17 @@ function emitLine(task: Task, watch: Watch, end: number, partial: boolean): void
 	watch.lineStart = end;
 }
 
-/** Was the ambiguous LF removed as the start of an internal marker? */
-function cutAtCursor(task: Task, cursor: number): boolean {
-	const cuts = [task.marker, task.limitMarker].filter((cut) => cut !== undefined).sort((a, b) => a.start - b.start);
-	let removed = 0;
-	for (const cut of cuts) {
-		if (cut.start - removed === cursor) return true;
-		removed += cut.end - cut.start;
-	}
-	return false;
-}
-
-function resolveLf(task: Task, watch: Watch, view: View): boolean {
-	if (!watch.ambiguousLf) return true;
-	if (!cutAtCursor(task, watch.cursor)) {
-		if (view.size <= watch.cursor + 1 && view.marker === undefined && task.state === "running") return false;
+/** Return bytes charged to this scan, or undefined while a trailing LF is still ambiguous. */
+function resolveLf(task: Task, watch: Watch, view: View): number | undefined {
+	if (!watch.ambiguousLf) return 0;
+	const removed = view.cutAt(watch.cursor);
+	if (!removed) {
+		if (view.size <= watch.cursor + 1 && view.marker === undefined && task.state === "running") return undefined;
 		if (view.read(watch.cursor, Math.min(view.size, watch.cursor + 1))[0] === 0x0a) watch.cursor++;
 	}
 	watch.ambiguousLf = false;
 	watch.lineStart = watch.cursor;
-	return true;
+	return removed ? 0 : 1;
 }
 
 function consume(task: Task, watch: Watch, buffer: Buffer, end: number, final: boolean): void {
@@ -216,8 +207,8 @@ export function scanWatch(task: Task, budget = WATCH_READ_BYTES, final = false):
 			watch.state = "stopped";
 			return 0;
 		}
-		const ambiguityRead = watch.ambiguousLf && !cutAtCursor(task, watch.cursor) ? 1 : 0;
-		if (!resolveLf(task, watch, view)) return 0;
+		const ambiguityRead = resolveLf(task, watch, view);
+		if (ambiguityRead === undefined) return 0;
 		const end = Math.min(view.size, watch.cursor + Math.max(0, budget - ambiguityRead));
 		const buffer = view.read(watch.cursor, end);
 		consume(task, watch, buffer, view.size, final || view.marker !== undefined);

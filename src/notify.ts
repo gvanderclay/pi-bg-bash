@@ -59,9 +59,10 @@ export function logTail(task: Task, maxLines = TAIL_LINES, maxBytes = TAIL_BYTES
  * `markerCode` is a marker the caller has read that the registry has not yet settled.
  */
 export function stateText(task: Task, markerCode?: number): string {
-	if (task.state === "killed") return `killed (${task.reason})`;
-	if (task.state === "exited") return `exited (code ${task.exitCode})`;
-	if (task.state === "running") return markerCode === undefined ? "running" : `exited (code ${markerCode})`;
+	const data = stateData(task, markerCode);
+	if (data.state === "killed") return `killed (${data.reason})`;
+	if (data.state === "exited") return `exited (code ${data.exit_code})`;
+	if (data.state === "running") return data.state;
 	return "exit unknown";
 }
 
@@ -74,12 +75,17 @@ export type TaskData = StateData & {
 	runtime_ms: number;
 };
 
-/** `stateText` as data for structured results: `exit_code` only when exited, `reason` only when killed. */
+/** A marker can settle a running task for this read, but cannot override a recorded outcome. */
 export function stateData(task: Task, markerCode?: number): StateData {
 	if (task.state === "killed") return { state: "killed", reason: task.reason };
 	if (task.state === "exited") return { state: "exited", exit_code: task.exitCode };
 	if (task.state === "running" && markerCode !== undefined) return { state: "exited", exit_code: markerCode };
 	return { state: task.state };
+}
+
+/** Running time freezes when the task ends. */
+function runtimeMs(task: Task): number {
+	return (task.endedAt ?? Date.now()) - task.startedAt;
 }
 
 /** One task for `bash_tasks` and `bash_kill`, the data `taskLine` prints, with the full command. */
@@ -90,13 +96,12 @@ export function taskData(task: Task): TaskData {
 		...stateData(task),
 		started_at_ms: task.startedAt,
 		...(task.endedAt === undefined ? {} : { ended_at_ms: task.endedAt }),
-		runtime_ms: (task.endedAt ?? Date.now()) - task.startedAt,
+		runtime_ms: runtimeMs(task),
 	};
 }
 
-/** How long the task has run, or ran: frozen at its end. */
 export function runtimeText(task: Task): string {
-	return formatRuntime((task.endedAt ?? Date.now()) - task.startedAt);
+	return formatRuntime(runtimeMs(task));
 }
 
 /** One line per task for `bash_tasks` and `/bg`: `id | state | runtime | command`, the command on one line. */

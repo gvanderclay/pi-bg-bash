@@ -4,35 +4,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	gzipped,
-	logText,
-	resetRegistry,
-	restoreProcesses,
-	session,
-	start,
-	text,
-} from "./harness.ts";
-
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
+import { clock, procs } from "./behaviour.ts";
+import { gzipped, logText, session, start, text } from "./harness.ts";
 
 /** Colour, a cleared line with a bell, a carriage-return progress meter, cursor moves, an OSC hyperlink and stray C0 bytes. */
 const RAW =

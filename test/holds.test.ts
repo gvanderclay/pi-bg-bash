@@ -1,55 +1,11 @@
 // Fake process/time behaviour, no runtime credentials or real children.
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 import { HOLDS_KEY, type HoldTable } from "../src/holds.ts";
 import { getRegistry } from "../src/registry.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	resetRegistry,
-	restoreProcesses,
-	type Session,
-	session,
-	start,
-} from "./harness.ts";
-
-const shared = globalThis as unknown as Record<symbol, unknown>;
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-	delete shared[HOLDS_KEY];
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-	delete shared[HOLDS_KEY];
-});
-after(cleanup);
-
-function host(s: Session): HoldTable {
-	const table: HoldTable = {
-		version: 1,
-		hosts: new Map([[s.id, new Map([["test-host", "live-runtime"]])]]),
-		holds: new Map(),
-	};
-	shared[HOLDS_KEY] = table;
-	return table;
-}
-function ready(s: Session): boolean {
-	const table = shared[HOLDS_KEY] as HoldTable;
-	return [...(table.holds.get(s.id)?.values() ?? [])].every((entry) => entry.ready);
-}
-async function context(s: Session, messages = s.sent.map(({ message }) => ({ role: "custom", ...message }))) {
-	assert.deepEqual(await s.emit("context_with_system", { messages }), [undefined], "observer never transforms request");
-}
-async function end(s: Session, stopReason = "stop") {
-	await s.emit("agent_end", { messages: [{ role: "assistant", stopReason }] });
-}
+import { end, host, observe, ready, shared } from "./agent.ts";
+import { clock, procs } from "./behaviour.ts";
+import { session, start } from "./harness.ts";
 
 describe("atomic completion holds", () => {
 	it("rejects no host, wrong session, reload gap and malformed tables before any spawn or reservation", async () => {
@@ -99,11 +55,11 @@ describe("atomic completion holds", () => {
 		await end(s);
 		assert.equal(ready(s), false);
 		for (const failure of ["aborted", "error"]) {
-			await context(s);
+			await observe(s);
 			await end(s, failure);
 			assert.equal(ready(s), false);
 		}
-		await context(s);
+		await observe(s);
 		await end(s);
 		assert.equal(ready(s), true);
 		assert.equal(getRegistry().tasks.get(id)!.terminalObserved, true);
@@ -114,19 +70,19 @@ describe("atomic completion holds", () => {
 		host(s);
 		const a = await start(s, "a", { hold: true });
 		const b = await start(s, "b", { hold: true });
-		await context(s);
+		await observe(s);
 		procs.of(a).exit(0);
 		await clock.tick();
 		await end(s);
 		assert.equal(ready(s), false);
-		await context(s);
+		await observe(s);
 		await end(s);
 		const table = shared[HOLDS_KEY] as HoldTable;
 		assert.equal(table.holds.get(s.id)!.get(getRegistry().tasks.get(a)!.holdId!)!.ready, true);
 		assert.equal(ready(s), false);
 		procs.of(b).exit(0);
 		await clock.tick();
-		await context(s);
+		await observe(s);
 		await end(s);
 		assert.equal(ready(s), true);
 	});
@@ -136,10 +92,10 @@ describe("atomic completion holds", () => {
 		host(s);
 		const id = await start(s, "watcher", { hold: true });
 		await clock.settle(s.tool("bash_kill").execute("codemode-1/1", { id } as never, undefined, undefined, s.ctx));
-		await context(s, [{ role: "toolResult", toolCallId: "codemode-1/1", isError: false }] as never);
+		await observe(s, [{ role: "toolResult", toolCallId: "codemode-1/1", isError: false }]);
 		await end(s);
 		assert.equal(ready(s), false);
-		await context(s, [{ role: "toolResult", toolCallId: "codemode-1", isError: false }] as never);
+		await observe(s, [{ role: "toolResult", toolCallId: "codemode-1", isError: false }]);
 		await end(s);
 		assert.equal(ready(s), true);
 		assert.equal(s.sent.length, 0, "agent kill still has no completion message");
@@ -154,12 +110,12 @@ describe("atomic completion holds", () => {
 		proc.ignoresTerm = true;
 		const kill = (callId: string) => s.tool("bash_kill").execute(callId, { id } as never, undefined, undefined, s.ctx);
 		await clock.settle(kill("code-stuck/1"));
-		await context(s, [{ role: "toolResult", toolCallId: "code-stuck", isError: false }] as never);
+		await observe(s, [{ role: "toolResult", toolCallId: "code-stuck", isError: false }]);
 		await end(s);
 		assert.equal(ready(s), false);
 		proc.unkillable = false;
 		await clock.settle(kill("code-recovery/1"));
-		await context(s, [{ role: "toolResult", toolCallId: "code-recovery", isError: false }] as never);
+		await observe(s, [{ role: "toolResult", toolCallId: "code-recovery", isError: false }]);
 		await end(s);
 		assert.equal(ready(s), true);
 	});
@@ -221,7 +177,7 @@ it("reload preserves hold entry, task ownership and tokens", async () => {
 	procs.of(id).exit(0);
 	await clock.tick();
 	assert.equal(getRegistry().tasks.get(id)!.terminalToken, token);
-	await context(fresh);
+	await observe(fresh);
 	await end(fresh);
 	assert.equal(ready(fresh), true);
 });

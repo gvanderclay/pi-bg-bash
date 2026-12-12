@@ -1,38 +1,19 @@
 // Behaviour tier: the bash row's timer for a call that started a background task.
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, it } from "node:test";
+import { beforeEach, it } from "node:test";
 
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 
 import { getRegistry } from "../src/registry.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	resetRegistry,
-	restoreProcesses,
-	type Session,
-	session,
-	start,
-} from "./harness.ts";
+import { clock, procs } from "./behaviour.ts";
+import { type Session, session, start } from "./harness.ts";
 
 /** The theme Pi passes; its own renderer draws through the global one `initTheme` sets up. */
 const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
 beforeEach(() => {
 	initTheme();
-	procs = fakeProcesses();
-	clock = fakeClock();
 });
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
 
 /** The bash row's result as plain lines, drawn by the tool's renderer with the context fields it reads. */
 function rowLines(s: Session, text: string, context: { toolCallId: string; state: object; invalidate: () => void }) {

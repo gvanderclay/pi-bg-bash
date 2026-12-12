@@ -2,36 +2,14 @@
 // the fake process table and fake time. The commands here are names no shell
 // knows, so a red run never starts anything real.
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
 import { foregroundRuns } from "../src/foreground.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	resetRegistry,
-	restoreProcesses,
-	type Session,
-	session,
-	text,
-} from "./harness.ts";
+import { clock, procs } from "./behaviour.ts";
+import { type Session, session, text } from "./harness.ts";
 
 const HINT_KEY = "pi-bg-bash-hint";
 const HINT_TEXT = "(ctrl+shift+b to background)";
-
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-});
-after(cleanup);
 
 /** Let the call get as far as launching, and return its fake process. */
 async function launched() {

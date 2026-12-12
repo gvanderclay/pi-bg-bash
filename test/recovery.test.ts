@@ -1,45 +1,11 @@
 // R1/R2 regression tests: fake process port + fake time, real logs only.
 import assert from "node:assert/strict";
-import { after, afterEach, beforeEach, describe, it } from "node:test";
-import { HOLDS_KEY, type HoldTable } from "../src/holds.ts";
+import { describe, it } from "node:test";
 import { getRegistry } from "../src/registry.ts";
 import { outputState } from "../src/watch-events.ts";
-import {
-	cleanup,
-	type FakeProcesses,
-	fakeClock,
-	fakeProcesses,
-	resetRegistry,
-	restoreProcesses,
-	type Session,
-	session,
-	start,
-} from "./harness.ts";
-
-const shared = globalThis as unknown as Record<symbol, unknown>;
-let clock: ReturnType<typeof fakeClock>;
-let procs: FakeProcesses;
-beforeEach(() => {
-	procs = fakeProcesses();
-	clock = fakeClock();
-});
-afterEach(() => {
-	clock.restore();
-	resetRegistry();
-	restoreProcesses();
-	delete shared[HOLDS_KEY];
-});
-after(cleanup);
-function host(s: Session): void {
-	const table: HoldTable = { version: 1, hosts: new Map([[s.id, new Map([["host", "runtime"]])]]), holds: new Map() };
-	shared[HOLDS_KEY] = table;
-}
-const end = (s: Session, stopReason = "stop") => s.emit("agent_end", { messages: [{ role: "assistant", stopReason }] });
-const settle = (s: Session, aborted = false) => s.emit("agent_settled", { aborted });
-const observe = (s: Session) =>
-	s.emit("context_with_system", { messages: s.sent.map(({ message }) => ({ role: "custom", ...message })) });
-const ready = (s: Session) =>
-	[...((shared[HOLDS_KEY] as HoldTable).holds.get(s.id)?.values() ?? [])].every((hold) => hold.ready);
+import { end, host, observe, ready, settle } from "./agent.ts";
+import { clock, procs } from "./behaviour.ts";
+import { session, start } from "./harness.ts";
 
 describe("cleared custom-steer recovery", () => {
 	it("rearms only the same unseen pre-agent_end output batch and preserves its payload/token", async () => {

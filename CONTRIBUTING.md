@@ -26,8 +26,9 @@ file list `npm pack` would publish, then loads the packed bundle into Pi, so run
 test file, and `--test-timeout` makes a call that never settles fail the run
 instead of hanging it.
 
-- **Behaviour tests** (`background`, `foreground`, `kill`, `logs`, `output`,
-  `poller`, `sanitize`): the extension
+- **Behaviour tests** use `test/behaviour.ts` to install and restore the fake
+  clock and process port. `test/agent.ts` adds the completion host and agent
+  events for observation and recovery tests. The extension
   runs over a scripted fake process table behind the process port, on
   `node:test` mock timers that start at the real now. The test decides when a
   task writes, exits (writing the marker with its nonce), traps SIGTERM, leaves a
@@ -44,7 +45,7 @@ instead of hanging it.
   with the GONE marker. Also covered: the watcher's default Pi pid and its exit
   once the group empties, a real session end, foreground parity with Pi's bash
   (including late output after the marker and a real promotion via
-  `PI_BG_BASH_PROMOTE_MS`), quoting and heredocs, Pi's shell and environment, the
+  `waitFor`), quoting and heredocs, Pi's shell and environment, the
   marker and nonce (grandchild, spoofed marker, marker across a read window), the
   group kill (child, `trap '' TERM`), the errno mapping (including the macOS
   zombie-only group, macOS only), spawn failures and exclusive log creation,

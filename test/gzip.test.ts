@@ -9,8 +9,8 @@ import { openView } from "../src/logview.ts";
 import { logTail } from "../src/notify.ts";
 import { readOutput } from "../src/output.ts";
 import { getRegistry } from "../src/registry.ts";
-import { procs } from "./behaviour.ts";
-import { session, start } from "./harness.ts";
+import { fixture } from "./behaviour.ts";
+import { session } from "./harness.ts";
 
 const block = 64 * 1024;
 
@@ -18,12 +18,6 @@ function payload(size: number): Buffer {
 	const bytes = Buffer.alloc(size);
 	for (let i = 0; i < size; i++) bytes[i] = (i * 17 + Math.floor(i / block)) % 251;
 	return bytes;
-}
-
-async function fixture() {
-	const s = session();
-	const id = await start(s, "producer");
-	return { s, task: getRegistry().tasks.get(id)!, proc: procs.of(id) };
 }
 
 it("makes standard concatenated gzip even for empty, exact-block and partial final blocks", async () => {
