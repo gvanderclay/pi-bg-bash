@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { debug, debugError, exitFields, taskFields } from "./debug.ts";
 import type { ForegroundRun } from "./foreground.ts";
+import type { GzipIndex } from "./gzip.ts";
 import { removeHold } from "./holds.ts";
 import { killGroup, killGroupNow } from "./kill.ts";
 import type { LaunchOptions } from "./launch.ts";
@@ -49,6 +50,7 @@ export type Task = {
 	command: string;
 	cwd: string;
 	logPath: string;
+	gzipIndex?: GzipIndex;
 	pid: number;
 	/** Random per task; only the wrapper knows it, so only its marker line counts. */
 	nonce: string;

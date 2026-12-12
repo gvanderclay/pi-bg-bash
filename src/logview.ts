@@ -7,6 +7,7 @@
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 
+import { readGzip } from "./gzip.ts";
 import type { Task } from "./registry.ts";
 
 /** Where the marker sits in the file, and the exit code it carries. */
@@ -36,8 +37,7 @@ export function locateMarker(task: Task): Marker | undefined {
 		let pos = task.scanFrom;
 		while (pos < size) {
 			const length = Math.min(CHUNK + overlap, size - pos);
-			const buffer = Buffer.alloc(length);
-			readSync(fd, buffer, 0, length, pos);
+			const buffer = readRange(fd, pos, pos + length);
 			const index = buffer.indexOf(needle);
 			if (index >= 0) {
 				const rest = /^(\d+)\n/.exec(buffer.toString("latin1", index + needle.length, index + needle.length + TAIL));
@@ -73,25 +73,32 @@ export type View = {
 };
 
 export function openView(task: Task): View {
-	if (task.logPath.endsWith(".gz")) return openGzView(task);
+	const index = task.gzipIndex;
+	if (index === undefined && task.logPath.endsWith(".gz")) return openLegacyGzip(task);
 	const fd = openSync(task.logPath, "r");
 	try {
-		// Size first, then the marker: a marker written in between lies past `physicalSize`.
-		const physicalSize = fstatSync(fd).size;
-		return viewFor(
-			task,
-			physicalSize,
-			(start, end) => {
-				const buffer = Buffer.alloc(end - start);
-				readSync(fd, buffer, 0, buffer.length, start);
-				return buffer;
-			},
-			() => closeSync(fd),
-		);
+		const size = fstatSync(fd).size;
+		const read = (start: number, end: number) => readRange(fd, start, end);
+		const close = () => closeSync(fd);
+		if (index === undefined) return viewFor(task, size, read, close);
+		if (size !== index.offsets.at(-1)) throw new Error("Compressed task log changed size");
+		return viewFor(task, index.size, (start, end) => readGzip(index, read, start, end), close);
 	} catch (error) {
 		closeSync(fd);
 		throw error;
 	}
+}
+
+/** A short read must never turn into zero padding in a page or compressed member. */
+function readRange(fd: number, start: number, end: number): Buffer {
+	const bytes = Buffer.alloc(end - start);
+	let used = 0;
+	while (used < bytes.length) {
+		const count = readSync(fd, bytes, used, bytes.length - used, start + used);
+		if (count === 0) throw new Error("Unexpected end of task log");
+		used += count;
+	}
+	return bytes;
 }
 
 /** A region of the physical log the view removes. */
@@ -147,8 +154,8 @@ function viewFor(
 	};
 }
 
-/** A finished, gzipped log read whole into memory. The limit is checked per tick, so this can exceed 100 MiB. */
-function openGzView(task: Task): View {
+/** /reload can leave a finished log from an older extension without an index. */
+function openLegacyGzip(task: Task): View {
 	const buffer = gunzipSync(readFileSync(task.logPath));
 	return viewFor(
 		task,

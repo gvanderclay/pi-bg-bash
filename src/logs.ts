@@ -3,23 +3,13 @@
 // start. The size check runs on its own fast timer in the registry (about four
 // times a second) and again in the 2 s poller, so it records the kill reason
 // and sends the completion message through the same path as a deadline kill.
-import {
-	appendFileSync,
-	createReadStream,
-	createWriteStream,
-	lstatSync,
-	readdirSync,
-	rmdirSync,
-	rmSync,
-	statSync,
-	unlinkSync,
-} from "node:fs";
+import { appendFileSync, lstatSync, readdirSync, rmdirSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
-import { createGzip } from "node:zlib";
 
 import { debugError } from "./debug.ts";
+import { writeGzip } from "./gzip.ts";
 import { OWNER_FILE, ownerPid, stateRoot } from "./launch.ts";
+import { locateMarker } from "./logview.ts";
 import { processPort } from "./port.ts";
 import type { Task } from "./registry.ts";
 
@@ -73,7 +63,10 @@ export async function gzipLog(task: Task): Promise<void> {
 	const plain = task.logPath;
 	const gz = `${plain}.gz`;
 	try {
-		await pipeline(createReadStream(plain), createGzip(), createWriteStream(gz, { mode: 0o600 }));
+		// A late marker must also be hidden after the switch to gzip, even
+		// if the completion tail could not be read.
+		locateMarker(task);
+		task.gzipIndex = await writeGzip(plain, gz);
 	} catch (error) {
 		try {
 			rmSync(gz, { force: true, recursive: true });
