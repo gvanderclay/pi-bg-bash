@@ -29,3 +29,37 @@ function sanitizeBinaryOutput(value: string): string {
 export function sanitize(text: string): string {
 	return sanitizeBinaryOutput(stripAnsi(text)).replace(/\r/g, "");
 }
+
+/** Match live output without buffering a potentially unbounded OSC title.
+ * The decoder feeds whole Unicode characters, but any escape can span reads. */
+export function streamSanitizer(): (chunk: string) => string {
+	let state: "text" | "escape" | "csi" | "osc" | "osc-escape" | "intermediate" = "text";
+	function consumeOsc(char: string): void {
+		if (char === "\x07" || char === "\x9c" || (state === "osc-escape" && char === "\\")) state = "text";
+		else state = char === "\x1b" ? "osc-escape" : "osc";
+	}
+	function consume(char: string): void {
+		if (char === "\x1b") state = "escape";
+		else if (char === "\x9b" || (state === "escape" && char === "[")) state = "csi";
+		else if (state === "escape" && char === "]") state = "osc";
+		else if (state === "csi" && /[ -?]/.test(char)) return;
+		else if (/[ -/]/.test(char)) state = "intermediate";
+		else state = "text";
+	}
+
+	return (chunk: string): string => {
+		let start = 0;
+		let text = "";
+		for (let i = 0; i < chunk.length; i++) {
+			const char = chunk[i];
+			if (state === "text") {
+				if (char !== "\x1b" && char !== "\x9b") continue;
+				text += chunk.slice(start, i);
+			}
+			if (state === "osc" || state === "osc-escape") consumeOsc(char);
+			else consume(char);
+			start = i + 1;
+		}
+		return sanitizeBinaryOutput(text + chunk.slice(start)).replace(/\r/g, "");
+	};
+}

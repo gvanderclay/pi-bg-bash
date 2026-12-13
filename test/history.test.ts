@@ -10,9 +10,8 @@ import { foregroundRuns } from "../src/foreground.ts";
 import { OWNER_FILE } from "../src/launch.ts";
 import { cleanupOldLogs } from "../src/logs.ts";
 import { logTail, oneLine } from "../src/notify.ts";
-import { getRegistry } from "../src/registry.ts";
 import { clock, fixture, out, procs, resetScenario } from "./behaviour.ts";
-import { gzipped, keys, session, start } from "./harness.ts";
+import { getRegistry, gzipped, keys, session, start } from "./harness.ts";
 
 const word = fc
 	.array(fc.constantFrom("a", "7", "🌱", "α", "\t"), { minLength: 1, maxLength: 30 })
@@ -35,7 +34,7 @@ it("a deliberate promotion returns the original process and partitions the outpu
 					const text = `${prefix}🌱ready`;
 					const raw = Buffer.from(text);
 					if (how !== "background") {
-						await clock.until(() => foregroundRuns().size === 1);
+						await clock.until(() => foregroundRuns(getRegistry()).size === 1);
 						const proc = procs.all.at(-1);
 						assert.ok(proc);
 						const at = split % raw.length;

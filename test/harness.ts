@@ -17,7 +17,9 @@ import { Value } from "typebox/value";
 import register from "../src/index.ts";
 import type { LaunchOptions } from "../src/launch.ts";
 import { type ProcessPort, processPort, realPort, setProcessPort } from "../src/port.ts";
-import { getRegistry, POLL_MS } from "../src/registry.ts";
+import { attach, POLL_MS, type Registry } from "../src/registry.ts";
+
+import { sessions } from "../src/session.ts";
 
 /** A throwaway root for this test file; `XDG_STATE_HOME` points inside it. */
 export const root = mkdtempSync(join(tmpdir(), "pi-bg-bash-test-"));
@@ -75,11 +77,18 @@ type Step = string | (() => void);
 export const keys = { up: "\x1b[A", down: "\x1b[B", enter: "\r", escape: "\x1b", home: "\x1b[H" };
 
 let counter = 0;
+let latest: Registry;
+
+/** Single-session tests use the last fixture. Multi-session tests use s.registry. */
+export function getRegistry(): Registry {
+	return latest;
+}
 
 /** One fake Pi session running the extension. */
 export function session(
 	options: {
 		id?: string;
+		settings?: { shellPath?: string; shellCommandPrefix?: string };
 		hasUI?: boolean;
 		/** Other extensions' tools, such as `codemode` or `tool_search`, registered and active from the start. */
 		builtins?: string[];
@@ -120,6 +129,7 @@ export function session(
 	/** Switches for a stale context: `sendMessage`, `setStatus` or the UI getters throwing. */
 	const faults = { failSend: false, failFooter: false, staleUI: false, sendAttempts: 0 };
 	const pi = {
+		getSettings: () => options.settings ?? {},
 		on: (name: string, handler: Handler) => (handlers[name] ??= []).push(handler),
 		registerCommand: (name: string, command: Command) => {
 			commands[name] = command;
@@ -213,9 +223,13 @@ export function session(
 		},
 	};
 	register(pi as never);
+	// Most fixtures skip session_start housekeeping. Bind the new runtime as Pi would.
+	const registry = attach(pi as never, ctx as never);
+	latest = registry;
 	let calls = 0;
 	return {
 		id,
+		registry,
 		/** Dispatch a lifecycle or observation event without a model/provider. */
 		emit: async (name: string, event: object) => {
 			const results = [];
@@ -350,7 +364,7 @@ export type FakeProcesses = {
 	/** Runs inside `launch`, before it resolves: a test acts while the spawn is under way. */
 	duringLaunch: (() => void) | undefined;
 	/** The process a task runs as. */
-	of(id: string): FakeProc;
+	of(id: string, owner?: Session): FakeProc;
 	all: FakeProc[];
 };
 
@@ -363,8 +377,8 @@ export function fakeProcesses(): FakeProcesses {
 		failNextLaunch: undefined,
 		duringLaunch: undefined,
 		all: [],
-		of: (id) => {
-			const proc = table.get(getRegistry().tasks.get(id)!.pid);
+		of: (id, owner) => {
+			const proc = table.get((owner?.registry ?? getRegistry()).tasks.get(id)!.pid);
 			if (proc === undefined) throw new Error(`no fake process for ${id}`);
 			return proc;
 		},
@@ -506,13 +520,17 @@ export function fakeClock() {
 
 /** Forget every task and the poller between tests, signalling any group left. */
 export function resetRegistry(): void {
-	const registry = getRegistry();
+	for (const registry of sessions().values()) clearRegistry(registry);
+	sessions().clear();
+}
+
+function clearRegistry(registry: Registry): void {
 	if (registry.poller !== undefined) clearInterval(registry.poller);
 	registry.poller = undefined;
 	if (registry.limitTimer !== undefined) clearInterval(registry.limitTimer);
 	registry.limitTimer = undefined;
 	// The port maps ESRCH and the macOS zombie-only-group EPERM to "gone".
-	for (const task of registry.tasks.values()) processPort().signalGroup(task.pid, "SIGKILL");
+	for (const group of registry.groups.values()) if (!group.empty) processPort().signalGroup(group.pid, "SIGKILL");
 	registry.tasks.clear();
 	registry.groups.clear();
 	registry.launching.clear();

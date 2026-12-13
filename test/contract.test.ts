@@ -16,10 +16,10 @@ import * as fc from "fast-check";
 
 import { launch } from "../src/launch.ts";
 import { realPort } from "../src/port.ts";
-import { getRegistry } from "../src/registry.ts";
 import {
 	agentDir,
 	cleanup,
+	getRegistry,
 	gzipped,
 	logHas,
 	logText,
@@ -644,5 +644,31 @@ describe("session lifetime", () => {
 		await ended(s, id);
 		await waitFor(() => !realPort.groupAlive(getRegistry().tasks.get(id)!.pid), "the group's end");
 		assert.equal(text(await s.toolCall("bash_kill", { id })), `Task ${id} has already finished: exited (code 0).`);
+	});
+});
+
+describe("Pi shell settings", () => {
+	it("uses a custom shell and applies the prefix once in foreground, background and promoted calls", async () => {
+		const shellPath = scratch("my custom shell");
+		writeFileSync(shellPath, '#!/bin/sh\nexport TEST_SHELL=custom\nexec /bin/sh "$@"\n', { mode: 0o700 });
+		const s = session({ settings: { shellPath, shellCommandPrefix: 'export TEST_PREFIX="${TEST_PREFIX}x"' } });
+		const command = 'printf "%s:%s\\n" "$TEST_SHELL" "$TEST_PREFIX"';
+		assert.equal(text(await s.toolCall("bash", { command })), "custom:x\n");
+		assert.match(await run(s, command), /\ncustom:x$/);
+		const held = `${command}; sleep 10`;
+		const result = await s.toolCall("bash", { command: held, waitFor: "custom:x", timeout: 5 });
+		assert.match(text(result), /custom:x/);
+		const id = (result.structuredContent as { task_id: string }).task_id;
+		assert.equal(s.registry.tasks.get(id)?.command, held);
+		await s.toolCall("bash_kill", { id });
+	});
+
+	it("rejects a missing configured shell without running a fallback command", async () => {
+		const s = session({ settings: { shellPath: scratch("missing-shell") } });
+		for (const background of [true, false])
+			await assert.rejects(s.toolCall("bash", { command: "echo wrong", background }), /Custom shell path not found/);
+		assert.equal(s.registry.groups.size, 0);
+		assert.equal(s.registry.tasks.size, 0);
+		assert.equal(s.registry.nextId, 1);
 	});
 });

@@ -4,10 +4,8 @@ import assert from "node:assert/strict";
 import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, mock } from "node:test";
-
-import { getRegistry } from "../src/registry.ts";
 import { clock, procs } from "./behaviour.ts";
-import { keys, session, start, text } from "./harness.ts";
+import { getRegistry, keys, session, start, text } from "./harness.ts";
 
 /** Fake ms a call takes to settle. */
 async function timed(call: Promise<unknown>): Promise<number> {

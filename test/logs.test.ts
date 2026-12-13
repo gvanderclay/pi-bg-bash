@@ -21,9 +21,9 @@ import { gunzipSync } from "node:zlib";
 import { ownerPid } from "../src/launch.ts";
 import { openView } from "../src/logview.ts";
 import { processPort, setProcessPort } from "../src/port.ts";
-import { getRegistry, POLL_MS } from "../src/registry.ts";
+import { POLL_MS } from "../src/registry.ts";
 import { clock, finished, out, procs, seq, seqLines } from "./behaviour.ts";
-import { gzipped, type Session, session, start, stateHome, text } from "./harness.ts";
+import { getRegistry, gzipped, type Session, session, start, stateHome, text } from "./harness.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const gzPath = (s: Session, id: string) => join(s.logDir(), `${id}.log.gz`);

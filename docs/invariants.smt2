@@ -403,8 +403,8 @@
 (check-sat)
 (pop)
 
-; The status stored on the task and the result of an early marker read
-; are distinct. 0 = running, 1 = exited, 2 = exit unknown, 3 = killed.
+; Reads and lists commit the same state as the poller.
+; 0 = running, 1 = exited, 2 = exit unknown, 3 = killed.
 ; A marker arriving during a limit stop takes priority over its signal.
 (push)
 (declare-const state Int)
@@ -417,11 +417,12 @@
   (ite (distinct was 0) was
        (ite (and marker (or (not stop) limit)) 1 (ite gone 2 (ite stop 3 0)))))
 (define-fun stored () Int (resolve state))
-(define-fun shown () Int (ite (and (= stored 0) marker) 1 stored))
+(define-fun shown () Int stored)
 (echo "Settlement is idempotent and a late marker never rewrites a recorded outcome")
 (check-sat)
 (assert (not (and (<= 0 stored 3) (= (resolve stored) stored)
   (=> (distinct state 0) (= shown state))
+  (=> (and (= state 0) marker (not stop)) (= stored 1))
   (=> (and (= state 0) limit marker) (= shown 1))
   (=> (and (= state 0) stop (not marker) (not gone)) (= shown 3))
   (=> (and (= state 0) (not marker) gone) (= shown 2)))))

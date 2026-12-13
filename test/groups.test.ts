@@ -3,9 +3,8 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import * as fc from "fast-check";
 import { processPort, setProcessPort } from "../src/port.ts";
-import { getRegistry } from "../src/registry.ts";
 import { clock, fixture, procs, resetScenario } from "./behaviour.ts";
-import { session, start } from "./harness.ts";
+import { getRegistry, session, start } from "./harness.ts";
 
 const shutdown = fc.constantFrom(...(["quit", "new", "fork", "resume"] as const));
 

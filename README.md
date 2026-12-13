@@ -139,7 +139,7 @@ The rest of this README describes the behaviour in detail.
   owns it, so another Pi's cleanup never deletes a live task's log. A pid the
   OS has reused can keep a dead owner's directory out of reach for one session
   start, but the next start re-checks and removes it once the pid is gone. Ids restart
-  at `bg-1` per Pi process, so a resumed session skips any id whose `.log` or
+  at `bg-1` per session, so a resumed session skips any id whose `.log` or
   `.log.gz` already exists. Once a task's completion message has been sent, the
   log is streamed through `node:zlib` to `<id>.log.gz` (0600) and the plain file
   is deleted. The archive is a standard gzip file made of independent 64 KiB
@@ -154,11 +154,15 @@ The rest of this README describes the behaviour in detail.
   `session_start`, logs and emptied session directories older than 7 days are
   removed — never a running task's log or a directory owned by a live Pi, and
   never anything but the extension's own `bg-<n>.log` / `.log.gz` files.
-- **Not honoured:** Pi's `shellPath` and `shellCommandPrefix` settings. An
-  extension cannot read them, so neither background nor foreground commands
-  use them.
-- **Registry:** on `globalThis` under `Symbol.for("pi-bg-bash.registry")`, with
-  one 2 s poller and a 250 ms stat-only log-limit check. A task ends when its
+- Both launch paths read Pi's effective [shell settings](https://docs.pi.dev/latest/settings)
+  on each call. They use `shellPath` and prepend `shellCommandPrefix` once,
+  on its own line. The task, UI and completion message show the original
+  command. A missing configured shell fails the call.
+- Cancelling before launch prevents the spawn. Cancelling during launch
+  stops the new group, removes its unused log and refunds a provisional
+  hold. Once the task has detached it survives cancellation of that turn.
+- Each live session owns its task registry, foreground calls, footer,
+  notification queues, one 2 s poller and a 250 ms stat-only log-limit check. A task ends when its
   marker appears, or when its pid is gone
   with no marker (exit unknown). A log that is missing also means exit unknown.
   Any other read error is retried on later ticks; once the pid is dead and five
@@ -166,6 +170,8 @@ The rest of this README describes the behaviour in detail.
   hides a real exit. One task's failure, a stale footer context or a throwing
   `sendMessage` never stops the poller; a message that failed to send is
   retried on a later tick. A task is registered only after its spawn resolves.
+  Reading, listing and killing reconcile the same state before reporting it.
+  The first terminal observation freezes the outcome and runtime.
 - **Completion message:** one `pi.sendMessage` custom message per task,
   `deliverAs: "steer"`, `triggerTurn: true`, with the id, the command (on
   one line, newlines shown as ` ⏎ `, cut to 200 Unicode code points), exit state
@@ -238,14 +244,15 @@ output kept.
   presses `ctrl+shift+b`, or it fails), the result also says
   `"<text>" never appeared in the output.`. `waitFor` with `background: true`
   and an empty `waitFor` are tool errors before anything starts. A match sends
-  no message of its own; the completion message comes when the task ends. An
-  escape sequence split across two reads is not stripped before matching.
+  no message of its own. Matching strips CSI colors and OSC titles even
+  across reads, including a split terminator.
 - **No automatic promotion:** elapsed time and command spelling never turn an
   ordinary foreground call into a task. The former `PI_BG_BASH_PROMOTE_MS`
   variable is ignored; it no longer enables a timed move to the background.
 - **Shortcut:** `ctrl+shift+b` moves the running foreground command to the
   background at once, when the user deliberately requests it. It applies to any
-  command, including `sleep` and ones with an explicit `timeout`. The call answers
+  command, including `sleep`. An explicit timeout keeps its original deadline
+  on promotion, including when `waitFor` was omitted. The call answers
   `The user pressed ctrl+shift+b after N s: this command was deliberately
   moved to the background as task <id>, so you are not blocked on it. Do not
   run it again or start a sleep in its place. ...`. With no foreground
@@ -333,7 +340,7 @@ still reads the text. A task is described by `task_id`, `state` (`running`,
 - `bash_output`: the state fields plus `output` (the text returned, after
   `filter`; empty when nothing was), `truncated` (more is left, or `latest`
   skipped some) and `unread_bytes` (raw log bytes not yet read). `state` comes
-  from the exit marker this read saw, so a task is done when `state` is not
+  from the same settlement as the task list, so a task is done when `state` is not
   `running` and `unread_bytes` is 0.
 - `bash_tasks`: `{ tasks }`, each with the state fields, the full `command`,
   `started_at_ms`, `ended_at_ms` once ended, and `runtime_ms`.
@@ -504,8 +511,9 @@ durable scheduler, cross-session subscription or automatic forge action.
   exit unknown. Two kills of one task share the same kill, including an
   overlapping session shutdown. If signalling throws, a later natural exit
   still sends its completion message.
-- **Deadline:** `bash` with `background: true` and an explicit `timeout`
-  (seconds) records `startedAt + timeout` as the task's deadline. The poller,
+- Foreground and background calls accept a finite `timeout` in seconds
+  greater than zero and at most 2147483.647. A background or promoted
+  task keeps `startedAt + timeout` as its deadline. The poller,
   on the first tick after it, runs the group kill and sends the completion
   message saying `timed out`. Without a `timeout` a background task has none.
 - `/bg`: in the terminal UI, a list of every task (same line as `bash_tasks`),

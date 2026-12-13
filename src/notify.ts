@@ -81,7 +81,8 @@ export type TaskData = StateData & {
 export function stateData(task: Task, markerCode?: number): StateData {
 	if (task.state === "killed") return { state: "killed", reason: task.reason };
 	if (task.state === "exited") return { state: "exited", exit_code: task.exitCode };
-	if (task.state === "running" && markerCode !== undefined) return { state: "exited", exit_code: markerCode };
+	if (task.state === "running" && !task.killing && markerCode !== undefined)
+		return { state: "exited", exit_code: markerCode };
 	return { state: task.state };
 }
 

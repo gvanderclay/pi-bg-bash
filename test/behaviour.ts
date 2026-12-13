@@ -1,11 +1,11 @@
 // Import only from the behaviour tier. Node runs each test file in its own process.
 import { after, afterEach, beforeEach } from "node:test";
-import { getRegistry } from "../src/registry.ts";
 import {
 	cleanup,
 	type FakeProcesses,
 	fakeClock,
 	fakeProcesses,
+	getRegistry,
 	resetRegistry,
 	restoreProcesses,
 	type Session,

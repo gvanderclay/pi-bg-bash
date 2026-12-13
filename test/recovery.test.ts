@@ -1,11 +1,10 @@
 // R1/R2 regression tests: fake process port + fake time, real logs only.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { getRegistry } from "../src/registry.ts";
 import { outputState } from "../src/watch-events.ts";
 import { end, host, observe, ready, settle } from "./agent.ts";
 import { clock, procs } from "./behaviour.ts";
-import { session, start } from "./harness.ts";
+import { getRegistry, session, start } from "./harness.ts";
 
 describe("cleared custom-steer recovery", () => {
 	it("rearms only the same unseen pre-agent_end output batch and preserves its payload/token", async () => {
@@ -27,7 +26,7 @@ describe("cleared custom-steer recovery", () => {
 		await settle(s);
 		await clock.tick(2);
 		assert.equal(s.sent.length, 1);
-		assert.equal(outputState().outstanding, undefined);
+		assert.equal(outputState(getRegistry()).outstanding, undefined);
 	});
 
 	it("retains one immutable held completion, including across gzip, queue clear and stale-send reload", async () => {
@@ -139,7 +138,7 @@ describe("cleared custom-steer recovery", () => {
 		procs.of(id).write("WAITING\n");
 		await clock.tick(2);
 		assert.equal(s.sent.length, 0);
-		assert.equal(outputState().paused, true);
+		assert.equal(outputState(getRegistry()).paused, true);
 	});
 
 	it("does not broaden unheld completion retries", async () => {
@@ -176,7 +175,7 @@ describe("cleared custom-steer recovery", () => {
 		await clock.tick();
 		assert.equal(s.sent.length, 1);
 		assert.equal(s.sent[0].message.customType, "pi-bg-bash");
-		assert.equal(outputState().outstanding!.sent, false);
+		assert.equal(outputState(getRegistry()).outstanding!.sent, false);
 	});
 });
 

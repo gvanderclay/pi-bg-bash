@@ -5,10 +5,8 @@ import { beforeEach, it } from "node:test";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import * as fc from "fast-check";
-
-import { getRegistry } from "../src/registry.ts";
 import { clock, procs, resetScenario } from "./behaviour.ts";
-import { type Session, session, start } from "./harness.ts";
+import { getRegistry, type Session, session, start } from "./harness.ts";
 
 /** The theme Pi passes; its own renderer draws through the global one `initTheme` sets up. */
 const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };

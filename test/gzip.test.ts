@@ -8,9 +8,8 @@ import { appendLimitMarker, gzipLog } from "../src/logs.ts";
 import { openView } from "../src/logview.ts";
 import { logTail } from "../src/notify.ts";
 import { readOutput } from "../src/output.ts";
-import { getRegistry } from "../src/registry.ts";
 import { fixture } from "./behaviour.ts";
-import { session } from "./harness.ts";
+import { getRegistry, session } from "./harness.ts";
 
 const block = 64 * 1024;
 

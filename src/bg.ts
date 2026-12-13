@@ -21,7 +21,7 @@ import {
 } from "@earendil-works/pi-tui";
 
 import { joinLines, logTail, oneLine, statusLine, taskLine } from "./notify.ts";
-import { getRegistry, killTask, type Task } from "./registry.ts";
+import { killTask, type Registry, refreshedTasks, type Task } from "./registry.ts";
 
 /** How often the open list and output view re-read the registry and the log. */
 const REFRESH_MS = 1000;
@@ -29,14 +29,14 @@ const REFRESH_MS = 1000;
 type Pick = { task: Task; action: "view" | "kill" };
 
 /** The tasks as `/bg` lists them: running first, then the most recently started. */
-function listed(): Task[] {
-	return [...getRegistry().tasks.values()].sort(
+function listed(registry: Registry): Task[] {
+	return refreshedTasks(registry).sort(
 		(a, b) => Number(b.state === "running") - Number(a.state === "running") || b.startedAt - a.startedAt,
 	);
 }
 
-export async function bgCommand(ctx: ExtensionCommandContext): Promise<void> {
-	const tasks = listed;
+export async function bgCommand(registry: Registry, ctx: ExtensionCommandContext): Promise<void> {
+	const tasks = (): Task[] => listed(registry);
 	if (tasks().length === 0) return ctx.ui.notify("No background tasks.", "info");
 	if (!ctx.hasUI) return ctx.ui.notify(tasks().map(taskLine).join("\n"), "info");
 	if (ctx.mode !== "tui") {
@@ -44,27 +44,30 @@ export async function bgCommand(ctx: ExtensionCommandContext): Promise<void> {
 		const lines = list.map(taskLine);
 		const choice = await ctx.ui.select("Background tasks (pick one to kill it)", lines);
 		const task = choice === undefined ? undefined : list[lines.indexOf(choice)];
-		if (task !== undefined) await confirmKill(task, ctx);
+		if (task !== undefined) await confirmKill(registry, task, ctx);
 		return;
 	}
 	let selected: string | undefined;
 	// The list comes back after each view or kill, with the tasks' current state, until esc.
 	while (tasks().length > 0) {
 		const at = selected;
-		const pick = await ctx.ui.custom<Pick | undefined>((tui, theme, _keys, done) => taskList(at, tui, theme, done), {
-			blocked: { kind: "question", message: "Choose a background task" },
-		});
+		const pick = await ctx.ui.custom<Pick | undefined>(
+			(tui, theme, _keys, done) => taskList(registry, at, tui, theme, done),
+			{
+				blocked: { kind: "question", message: "Choose a background task" },
+			},
+		);
 		if (pick === undefined) return;
 		selected = pick.task.id;
-		if (pick.action === "kill") await confirmKill(pick.task, ctx);
+		if (pick.action === "kill") await confirmKill(registry, pick.task, ctx);
 		else await ctx.ui.custom<void>((tui, theme, _keys, done) => outputView(pick.task, tui, theme, done));
 	}
 }
 
-async function confirmKill(task: Task, ctx: ExtensionCommandContext): Promise<void> {
+async function confirmKill(registry: Registry, task: Task, ctx: ExtensionCommandContext): Promise<void> {
 	const title = task.state === "running" ? `Kill ${task.id}?` : `Stop what ${task.id} left running?`;
 	if (!(await ctx.ui.confirm(title, oneLine(task.command)))) return;
-	const outcome = await killTask(task, "killed by user", { notify: true });
+	const outcome = await killTask(registry, task, "killed by user", { notify: true });
 	if (outcome === "finished" || outcome === "gone")
 		ctx.ui.notify(`Task ${task.id} had already finished; nothing was left running.`, "info");
 	if (outcome === "cleared") ctx.ui.notify(`Task ${task.id}: stopped the processes it left running.`, "info");
@@ -73,6 +76,7 @@ async function confirmKill(task: Task, ctx: ExtensionCommandContext): Promise<vo
 }
 
 function taskList(
+	registry: Registry,
 	selectedId: string | undefined,
 	tui: TUI,
 	theme: Theme,
@@ -85,7 +89,7 @@ function taskList(
 	const container = new Container();
 	// SelectList cannot swap its items, so each refresh builds a new one and keeps the selected task.
 	const build = (keep: string | undefined, fallback: number): void => {
-		tasks = listed();
+		tasks = listed(registry);
 		const items = tasks.map((task) => ({ value: task.id, label: taskLine(task) }));
 		list = new SelectList(items, Math.max(1, Math.min(items.length, 10)), {
 			selectedPrefix: accent,

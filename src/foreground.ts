@@ -21,11 +21,11 @@ import {
 
 import { debug, debugError, taskFields } from "./debug.ts";
 import { killGroup, type ProcessGroup } from "./kill.ts";
-import { resolveShell, SESSION_ENV_KEYS } from "./launch.ts";
+import { configuredCommand, SESSION_ENV_KEYS } from "./launch.ts";
 import { markerNeedle, openView, type View } from "./logview.ts";
 import { processPort } from "./port.ts";
-import { adopt, forgetGroup, getRegistry, launchGroup, makeTask, release, reserve, type Task } from "./registry.ts";
-import { sanitize } from "./sanitize.ts";
+import { adopt, forgetGroup, launchGroup, makeTask, type Registry, release, reserve, type Task } from "./registry.ts";
+import { sanitize, streamSanitizer } from "./sanitize.ts";
 
 /** Told whenever a command goes on as a task, so the model ends its turn instead of sleeping to wait. */
 export const COMPLETION_TEXT =
@@ -52,12 +52,12 @@ export type ForegroundRun = {
 };
 
 /** The foreground calls running now, not yet promoted or ended. Kept in the registry so a reloaded copy of this module sees them. */
-export function foregroundRuns(): ReadonlySet<ForegroundRun> {
-	return getRegistry().foreground;
+export function foregroundRuns(registry: Registry): ReadonlySet<ForegroundRun> {
+	return registry.foreground;
 }
 
 /** Pi's `resolveTimeoutMs`: the same bounds and the same error text. */
-function checkTimeout(timeout: number | undefined): void {
+export function checkTimeout(timeout: number | undefined): void {
 	if (timeout === undefined) return;
 	if (!Number.isFinite(timeout) || timeout <= 0) throw new Error("Invalid timeout: must be a finite number of seconds");
 	if (timeout * 1000 > MAX_TIMEOUT_MS) throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_MS / 1000} seconds`);
@@ -85,24 +85,28 @@ type Run = {
 };
 
 /** The `exec` of one foreground call. `run.task` is set when the command was promoted. */
-function operations(ctx: ExtensionContext, run: Run) {
+function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
-			checkTimeout(timeout);
 			if (signal?.aborted) throw new Error("aborted");
 			const port = processPort();
-			const reservation = reserve(ctx.sessionManager.getSessionId());
+			const reservation = reserve(registry);
 			const { logPath, nonce } = reservation;
 			// Pi's environment as the delegate resolved it, PI_* variables included.
 			const sessionEnv: Record<string, string> = {};
 			for (const key of SESSION_ENV_KEYS) if (env?.[key] !== undefined) sessionEnv[key] = env[key];
-			const shell = env === undefined ? undefined : { ...resolveShell(), env };
 			let group: ProcessGroup;
 			try {
-				group = await launchGroup({ command, cwd, logPath, nonce, shell, sessionEnv });
+				group = await launchGroup(registry, {
+					...configuredCommand(registry.pi, command, env),
+					cwd,
+					logPath,
+					nonce,
+					sessionEnv,
+				});
 			} catch (error) {
 				debugError("foreground-launch", error, { command });
-				release(reservation);
+				release(registry, reservation);
 				throw error;
 			}
 			const startedAt = Date.now();
@@ -111,18 +115,19 @@ function operations(ctx: ExtensionContext, run: Run) {
 				cwd,
 				group,
 				startedAt,
-				ownerSessionId: ctx.sessionManager.getSessionId(),
+				ownerSessionId: registry.sessionId,
+				timeout,
 			});
 			let position = 0;
 			// `waitFor` is matched on the stripped output as it arrives. `tail` is the last
 			// `waitFor.length - 1` stripped characters, so a match can span two reads.
-			// ponytail: an escape sequence split across two reads leaves its first half in the text; a full-line split is the usual case, add a held-back ESC tail if it matters.
+			const strip = streamSanitizer();
 			const decoder = new StringDecoder("utf8");
 			let tail = "";
 			const scan = (chunk: Buffer) => {
 				const { waitFor } = run;
 				if (waitFor === undefined || run.matched) return;
-				const text = tail + sanitize(decoder.write(chunk));
+				const text = tail + strip(decoder.write(chunk));
 				if (text.includes(waitFor)) run.matched = true;
 				else tail = text.slice(Math.max(0, text.length - (waitFor.length - 1)));
 			};
@@ -180,16 +185,16 @@ function operations(ctx: ExtensionContext, run: Run) {
 					clearTimeout(timer);
 					clearTimeout(lateTimer);
 					clearHint();
-					getRegistry().foreground.delete(handle);
+					registry.foreground.delete(handle);
 					signal?.removeEventListener("abort", onAbort);
 					settle();
 				};
 				/** The command is over: drop its log, give its id back, and settle. */
 				const ended = (settle: () => void) =>
 					finish(() => {
-						forgetGroup(group);
+						forgetGroup(registry, group);
 						rmSync(logPath, { force: true });
-						release(reservation);
+						release(registry, reservation);
 						settle();
 					});
 				function check() {
@@ -227,9 +232,9 @@ function operations(ctx: ExtensionContext, run: Run) {
 				const stop = (error: Error) => {
 					if (done) return;
 					finish(() => {
-						forgetGroup(group);
 						killGroup(group, "immediate").then(
 							() => {
+								if (group.empty) forgetGroup(registry, group);
 								try {
 									pump(true);
 								} catch (error) {
@@ -237,7 +242,7 @@ function operations(ctx: ExtensionContext, run: Run) {
 									// the log is gone: nothing more to show
 								}
 								rmSync(logPath, { force: true });
-								release(reservation);
+								release(registry, reservation);
 								reject(error);
 							},
 							(killError) => {
@@ -262,13 +267,11 @@ function operations(ctx: ExtensionContext, run: Run) {
 						task.readPosition = position;
 						task.readBeforeMarker = task.marker === undefined;
 						run.elapsedMs = Date.now() - startedAt;
-						// With `waitFor`, an explicit `timeout` becomes the task's deadline, as for `background: true`.
-						if (run.waitFor !== undefined && timeout !== undefined) task.deadline = startedAt + timeout * 1000;
-						run.task = adopt(task);
+						run.task = adopt(registry, task);
 						resolve({ exitCode: 0 });
 					});
 				}
-				getRegistry().foreground.add(handle);
+				registry.foreground.add(handle);
 				if (timeout !== undefined) timer = setTimeout(() => stop(new Error(`timeout:${timeout}`)), timeout * 1000);
 				if (ctx.hasUI)
 					hintTimer = setTimeout(() => {
@@ -315,6 +318,7 @@ function promotedText(task: Task, run: Run, output: string): string {
 
 /** Run foreground bash until exit/timeout/abort, unless waitFor or the user deliberately promotes it. */
 export async function runForeground(
+	registry: Registry,
 	toolCallId: string,
 	params: { command: string; timeout?: number; waitFor?: string },
 	signal: AbortSignal | undefined,
@@ -325,7 +329,7 @@ export async function runForeground(
 	if (waitFor === "") throw new Error("waitFor must not be empty.");
 	const run: Run = { task: undefined, elapsedMs: 0, waitFor, matched: false };
 	const neverAppeared = `"${waitFor}" never appeared in the output.`;
-	const delegate = createBashToolDefinition(ctx.cwd, { operations: operations(ctx, run) });
+	const delegate = createBashToolDefinition(ctx.cwd, { operations: operations(registry, ctx, run) });
 	let result: Awaited<ReturnType<typeof delegate.execute>>;
 	try {
 		result = await delegate.execute(toolCallId, piParams, signal, onUpdate, ctx);
