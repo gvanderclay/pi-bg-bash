@@ -6,6 +6,12 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The `/bg` picker opens at the bottom of the screen again instead of
+  the middle. Updated “enter shows the end of a task's output” in
+  `kill.test.ts` for the overlay anchor.
+
 ## [0.8.0] - 2026-12-13
 
 ### Added
