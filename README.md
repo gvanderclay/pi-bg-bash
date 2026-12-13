@@ -3,7 +3,7 @@
 A Pi extension that lets the model run shell commands in the background. It
 replaces Pi's `bash` tool with the same tool plus a `background` flag: a call
 with `background: true` starts the command detached, returns a task id at once,
-and wakes the agent with the result when the command exits. Ordinary foreground
+and reports the result when the command exits. Ordinary foreground
 calls wait for the command to finish and return its output; they never move to the
 background just because time passed. Only an explicit `waitFor` match or the
 user's keyboard shortcut can promote a running foreground call.
@@ -43,7 +43,9 @@ server in the background and tell me when it is up". It calls `bash` with
 `bg: 1` while the task runs, and the model can read its output with
 `bash_output` while it works on something else. When the command exits, the
 agent receives the exit state and recent output. Jobs that finish together
-share one report and one wake, with output tails for failures.
+share one report and one wake, with output tails for failures. When the
+next step needs the results, [wait for the jobs](#waiting-for-tasks)
+inside the same codemode script.
 
 Run `/bg` to see every task: enter shows a task's output, and `x` kills it
 after you confirm. Press
@@ -59,16 +61,17 @@ at once instead of waiting.
   description tells the model to wait for something to finish (a CI run, a
   server coming up) with a blocking command such as `gh run watch <run-id>
   --exit-status` and `background: true`, never `sleep N` and then a check.
-  The result of a call that goes on as a task tells the model to end its turn
-  if nothing else is left, since the completion message starts its next one.
+  Continue independent work or end the turn to receive a completion. In
+  print or JSON mode, use a bounded wait before giving the final answer
+  because the session can exit.
   `waitFor: "<text>"` (foreground only) returns as soon as the text appears in
   the output while the command keeps running as a task, for a server that
   should stay up.
 - A codemode script's `await tools.bash(...)` resolves to Pi's bash object,
   `{ output, truncated, full_output_path?, exit_code?, wall_time_seconds, task_id? }`.
   When the command goes on as a task (`background: true`, a `waitFor` match
-  or the user's `ctrl+shift+b`), `task_id` holds its id for `bash_output`
-  or `bash_kill`, `exit_code` is absent, `output` holds the output so far (empty
+  or the user's `ctrl+shift+b`), `task_id` holds its id for `bash_output`,
+  `bash_wait` or `bash_kill`, `exit_code` is absent, `output` holds the output so far (empty
   for `background: true`), and `full_output_path`, when the output was
   truncated, is the task's log.
 - `bash_watch({ id, action?, contains? })` subscribes to output events while a task
@@ -76,14 +79,16 @@ at once instead of waiting.
   `codemode.only`. See [Output events and completion holds](#output-events-and-completion-holds).
 - `bash_output({ id, latest?, filter? })` reads a task's output from where the
   last read stopped, or only the newest output, optionally filtered by a regex.
+- `bash_wait({ ids, mode?, timeout? })` waits for any or all of up to 32
+  tasks and returns a snapshot, including partial results on interruption.
 - `bash_tasks()` lists every task of the session with its state and runtime.
 - `bash_kill({ id })` stops a task and everything it started.
-- `bash_tasks` and `bash_kill` are deferred: where `codemode` is active, or
+- `bash_tasks`, `bash_wait` and `bash_kill` are deferred. Where `codemode` is active, or
   `tool_search` is active on a model Pi adds tools to in place (so loading one
   keeps the prompt cache), they stay out of every request and are reached by
   name; otherwise they are declared with the others. `task_id` names
-  `bash_kill`, and an unknown-id error names `bash_tasks`.
-- In a codemode script these three resolve to objects, not text (see
+  `bash_wait` and `bash_kill`, and an unknown-id error names `bash_tasks`.
+- In a codemode script these tools resolve to objects (see
   [Structured results](#structured-results)), and these tools carry
   annotation hints for permission extensions.
 - `/bg` lists the tasks; enter shows the selected task's output and `x` kills
@@ -172,7 +177,7 @@ The rest of this README describes the behaviour in detail.
   hides a real exit. One task's failure, a stale footer context or a throwing
   `sendMessage` never stops the poller; a message that failed to send is
   retried on a later tick. A task is registered only after its spawn resolves.
-  Reading, listing and killing reconcile the same state before reporting it.
+  Reading, listing, waiting and killing reconcile the same state before reporting it.
   The first terminal observation freezes the outcome and runtime.
 - The wrapper's exit event prompts an immediate check of the log and
   process group. The 2 s poller reconciles lost events and transient read
@@ -334,9 +339,46 @@ running or finished.
   result.
 - The completion message's tail is separate and never moves the position.
 
+## Waiting for tasks
+
+Use `bash_wait` when the next step depends on results. A codemode script
+can start jobs together, collect their states and inspect only failures.
+
+```js
+const jobs = await Promise.all(["pnpm lint", "pnpm typecheck", "pnpm test"].map(
+  command => tools.bash({ command, background: true })
+))
+const result = await tools.bash_wait({
+  ids: jobs.map(job => job.task_id), mode: "all", timeout: 60
+})
+text(result)
+for (const task of result.completed) {
+  if (task.exit_code !== 0) text(await tools.bash_output({ id: task.task_id, latest: true }))
+}
+```
+
+- Supply 1–32 distinct IDs from this session. The default `"all"` waits for
+  every listed job. `"any"` returns as soon as at least one is done.
+  Already-finished tasks count. The timeout defaults to 30 seconds and
+  accepts positive, finite seconds up to 300, including fractions.
+- Task exits notify waiters directly. A pending message interrupts a wait
+  immediately on entry or at the next 250 ms check. The result separates
+  all completed tasks from those still running, in input order within
+  each group. Aborting the call cancels only the wait. A timeout or
+  message also leaves the jobs and all output cursors alone.
+- An active wait defers pending ordinary completions for its IDs. When
+  Pi sees the successful tool result in request context, the completed
+  IDs need no further wake. For a nested call the enclosing codemode
+  result is the witness, so print or use the returned results in the
+  script. This cannot withdraw a message Pi has already accepted.
+- If the call or enclosing script fails, gets cancelled or ends unseen,
+  pending results become eligible again once no other wait holds them.
+  Delivery still pauses after a stopped run. Held jobs always send their
+  own completion and keep their normal [readiness rules](#output-events-and-completion-holds).
+
 ## Structured results
 
-`bash_output`, `bash_tasks` and `bash_kill` declare an `outputSchema` and return
+`bash_output`, `bash_tasks`, `bash_wait` and `bash_kill` declare an `outputSchema` and return
 a matching `structuredContent`, so a codemode script gets an object; the model
 still reads the text. A task is described by `task_id`, `state` (`running`,
 `exited`, `killed` or `exit-unknown`), `exit_code` only when `exited` and
@@ -349,13 +391,17 @@ still reads the text. A task is described by `task_id`, `state` (`running`,
   `running` and `unread_bytes` is 0.
 - `bash_tasks`: `{ tasks }`, each with the state fields, the full `command`,
   `started_at_ms`, `ended_at_ms` once ended, and `runtime_ms`.
+- `bash_wait` returns `{ reason, waited_ms, completed, running }`. The reason
+  is `completed`, `timeout` or `message`. Both arrays use the same fields as
+  `bash_tasks`. Watched jobs in `completed` include a final `watch_summary`.
 - `bash_kill`: one such task plus `outcome`: `killed`, `finished` (had already
   ended), `gone` (had already ended, exit unknown), `cleared` (had ended; what it
   left running was stopped), or `stuck` / `leftover-stuck` (survived SIGKILL).
 
 Annotations: `bash` is destructive and open-world; `bash_output` changes only
 the read position (not read-only, not destructive); `bash_tasks` is read-only
-and idempotent; `bash_kill` is destructive and idempotent. None but `bash`
+and idempotent. `bash_wait` can acknowledge a pending completion.
+`bash_kill` is destructive and idempotent. None but `bash`
 is open-world.
 
 ## Output events and completion holds

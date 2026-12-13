@@ -21,7 +21,7 @@ export type Delivery = {
 };
 
 function eligible(task: Task): boolean {
-	return task.state !== "running" && !task.terminalSeen && task.completion?.sent === false;
+	return task.state !== "running" && !task.waiters && !task.terminalSeen && task.completion?.sent === false;
 }
 
 function markSending(tasks: Task[], triggerTurn: boolean): boolean[] {
@@ -97,9 +97,9 @@ export function queueCompletion(registry: Registry, task: Task): void {
 }
 
 /** Recovery runs only after a known drain, a rejected send, or intentional resume. */
-export function retryCompletions(registry: Registry): void {
+export function retryCompletions(registry: Registry, tasks: Iterable<Task> = registry.tasks.values()): void {
 	if (registry.ending || registry.output?.paused || !registry.pi) return;
-	for (const task of registry.tasks.values()) {
+	for (const task of tasks) {
 		if (eligible(task)) offer(registry, task);
 	}
 }

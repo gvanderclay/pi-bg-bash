@@ -154,6 +154,7 @@ describe("the bash tool's schema", () => {
 		assert.deepEqual(hints("bash"), all(false, true, false, true));
 		// bash_output moves the read position, so it is not read-only.
 		assert.deepEqual(hints("bash_output"), all(false, false, false, false));
+		assert.deepEqual(hints("bash_wait"), all(false, false, false, false));
 		assert.deepEqual(hints("bash_tasks"), all(true, false, true, false));
 		assert.deepEqual(hints("bash_kill"), all(false, true, true, false));
 	});

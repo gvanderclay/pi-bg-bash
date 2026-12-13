@@ -205,7 +205,7 @@ export function session(
 		isIdle: () => true,
 		hasPendingMessages: () => false,
 		cwd: root,
-		mode: "tui" as "tui" | "rpc",
+		mode: "tui" as ExtensionContext["mode"],
 		get hasUI() {
 			if (faults.staleUI) throw new Error("This extension ctx is stale");
 			return uiEnabled;

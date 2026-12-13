@@ -6,6 +6,7 @@ import type { ForegroundRun } from "./foreground.ts";
 import type { ProcessGroup } from "./kill.ts";
 import type { ArchiveQueue } from "./logs.ts";
 import type { Task } from "./registry.ts";
+import type { Collection } from "./wait.ts";
 import type { OutputState } from "./watch-events.ts";
 
 const KEY = Symbol.for("pi-bg-bash.sessions");
@@ -29,6 +30,9 @@ export type Registry = {
 	foreground: Set<ForegroundRun>;
 	output?: OutputState;
 	completions?: CompletionWindow;
+	/** A terminal transition or, without an argument, session teardown. */
+	subscribers?: Set<(task?: Task) => void>;
+	collections?: Set<Collection>;
 	archives?: ArchiveQueue;
 	/** The reloaded implementation reconciles exits from wrappers launched before reload. */
 	onExit?: (task: Task) => void;

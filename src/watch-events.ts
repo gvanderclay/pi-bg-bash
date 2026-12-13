@@ -255,6 +255,8 @@ export function outputPending(registry: Registry): boolean {
 	if (registry.output?.paused) return false;
 	return (
 		outputState(registry).outstanding?.sent === false ||
-		[...registry.tasks.values()].some((task) => task.notified && !task.terminalSeen && task.completion?.sent === false)
+		[...registry.tasks.values()].some(
+			(task) => task.notified && !task.waiters && !task.terminalSeen && task.completion?.sent === false,
+		)
 	);
 }

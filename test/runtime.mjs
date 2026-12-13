@@ -56,7 +56,7 @@ export async function fixture(extra=()=>{}, plan=()=>[], settings=()=>({})) {
       extensionFactories:[register,sdk.createCodemodeExtension({mode:"only"}),extra],
     },
   });
-  const {session} = await sdk.createAgentSessionFromServices({services,sessionManager:sdk.SessionManager.inMemory(directory),model,tools:["bash","bash_watch","bash_kill","bash_output","bash_tasks","codemode","probe_native"]});
+  const {session} = await sdk.createAgentSessionFromServices({services,sessionManager:sdk.SessionManager.inMemory(directory),model,tools:["bash","bash_watch","bash_kill","bash_output","bash_tasks","bash_wait","codemode","probe_native"]});
   session.agent.getApiKey=()=>undefined;
   session.agent.streamFunction=(_model,context)=>{
     requestTimes.push(Date.now());

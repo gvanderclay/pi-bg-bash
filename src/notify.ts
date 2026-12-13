@@ -143,7 +143,7 @@ export function completionText(task: Task): string {
 	].join("\n");
 }
 
-function watchSummary(task: Task): string[] {
+export function watchSummary(task: Task): string[] {
 	const watch = task.watch;
 	if (watch === undefined) return [];
 	return [

@@ -28,8 +28,11 @@ import { adopt, forgetGroup, launchGroup, makeTask, type Registry, release, rese
 import { sanitize, streamSanitizer } from "./sanitize.ts";
 
 /** Told whenever a command goes on as a task, so the model ends its turn instead of sleeping to wait. */
-export const COMPLETION_TEXT =
-	"Its completion is reported automatically and starts your next turn: if nothing else is left to do, end your turn now instead of sleeping or polling.";
+export function completionGuidance(ctx: ExtensionContext): string {
+	if (ctx.mode === "print" || ctx.mode === "json")
+		return "Collect the result with bash_wait in this run. The session may exit after the final response.";
+	return "Continue independent work or end your turn for automatic completion. Use bash_wait for dependent work instead of sleeping or polling.";
+}
 /** How long before the hint below the editor teaches the shortcut. */
 const HINT_MS = 2000;
 /** The hint widget's key and text; cleared when the call ends or is promoted. */
@@ -301,7 +304,7 @@ function retarget(text: string, piFile: string, task: Task): string {
 }
 
 /** The text a promoted call answers with. */
-function promotedText(task: Task, run: Run, output: string): string {
+function promotedText(task: Task, run: Run, output: string, ctx: ExtensionContext): string {
 	const seconds = Math.round(run.elapsedMs / 100) / 10;
 	// Told no reason for the move, the model tends to rerun the command or sleep again.
 	const head = run.matched
@@ -309,7 +312,7 @@ function promotedText(task: Task, run: Run, output: string): string {
 		: `The user pressed ctrl+shift+b after ${seconds} s: this command was deliberately moved to the background as task ${task.id}, so you are not blocked on it. Do not run it again or start a sleep in its place. `;
 	return (
 		head +
-		COMPLETION_TEXT +
+		completionGuidance(ctx) +
 		(run.waitFor !== undefined && !run.matched ? ` "${run.waitFor}" never appeared in the output.` : "") +
 		"\n\n" +
 		`Output so far:\n${output === "(no output)" ? "" : output}`
@@ -366,7 +369,7 @@ export async function runForeground(
 		output = retarget(output, piFile, run.task);
 		rmSync(piFile, { force: true }); // frozen at promotion; the task's log is the live copy
 	}
-	const content = [{ type: "text" as const, text: promotedText(run.task, run, output) }];
+	const content = [{ type: "text" as const, text: promotedText(run.task, run, output, ctx) }];
 	const sanitized = (result as { structuredContent?: Record<string, unknown> }).structuredContent;
 	if (sanitized === undefined) return { content, details: undefined };
 	// Pi's exit code is the 0 `exec` resolved with at promotion, not the command's: drop it.

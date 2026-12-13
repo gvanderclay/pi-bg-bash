@@ -20,11 +20,11 @@ const inPlace = {
 	compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
 };
 const resends = { api: "anthropic-messages", compat: {} };
-const TASK_TOOLS = ["bash", "bash_kill", "bash_output", "bash_tasks", "bash_watch"];
+const TASK_TOOLS = ["bash", "bash_kill", "bash_output", "bash_tasks", "bash_wait", "bash_watch"];
 const declared = (s: ReturnType<typeof session>) => s.activeTools().filter((name) => name.startsWith("bash"));
 
 describe("declared tools", () => {
-	it("leave bash_tasks and bash_kill out where codemode or a cache-keeping tool_search reaches them", async () => {
+	it("leave bash_tasks, bash_wait and bash_kill out where codemode or a cache-keeping tool_search reaches them", async () => {
 		for (const options of [
 			{ builtins: ["codemode"], model: resends },
 			{ builtins: ["tool_search"], model: inPlace },

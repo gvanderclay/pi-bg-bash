@@ -1,7 +1,7 @@
 # pi-bg-bash
 
 A Pi extension that replaces the model's `bash` tool with Pi's own `bash` plus
-a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_kill` and
+a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_wait`, `bash_kill` and
 `bash_watch` tools, the `/bg` command and the `ctrl+shift+b` shortcut.
 
 ## Layout
@@ -11,8 +11,9 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_kill` and
   `launch.ts` the wrapper and the crash watcher, `foreground.ts` foreground
   calls and promotion, `bg.ts` the `/bg` command, `debug.ts` the opt-in debug log, `kill.ts` the group kill, `port.ts` the only contact
   with real processes, `logs.ts`, `gzip.ts` and `logview.ts` the logs, `output.ts`
-  `bash_output`, `notify.ts` the completion message, and `sanitize.ts` the
-  output stripping.
+  `bash_output`, `wait.ts` the task subscriptions and result collection,
+  `session.ts` the session table, `completion.ts` and `notify.ts` the completion
+  window and messages, and `sanitize.ts` the output stripping.
 - Tests and their shared harness are in `test/`. `behaviour.ts` installs fake
   time and processes. `agent.ts` supplies completion-host and Pi event fixtures.
   `scripts/check-pack.mjs` checks that nothing under `test/` is published.
@@ -30,6 +31,8 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_kill` and
   compares single-member and indexed gzip page reads outside CI.
 - `node test/runtime-probe.mjs` runs the optional real-time Pi session
   scenarios against the installed Pi with deterministic local replies.
+  `node scripts/benchmark-completions.mjs` measures parallel exits and model
+  requests. Both accept an alternate Pi `node_modules` directory.
 - `node scripts/check-pack.mjs` after changing `package.json` `files` or adding
   a file under `src/`. Every `.ts` file under `src/` must be packed. It also
   packs the bundle and loads it into the project's Pi, so run `pnpm install`

@@ -268,7 +268,7 @@ describe("a foreground bash call deliberately moved by the user", () => {
 		);
 		assert.match(
 			text(result),
-			/Its completion is reported automatically and starts your next turn: if nothing else is left to do, end your turn now instead of sleeping or polling\.\n\n/,
+			/Continue independent work or end your turn for automatic completion\. Use bash_wait for dependent work instead of sleeping or polling\.\n\n/,
 		);
 		assert.match(text(result), /Output so far:\ncompiling\n$/);
 		assert.equal(result.isError, undefined);
@@ -714,7 +714,7 @@ describe("a foreground bash call with waitFor", () => {
 		proc.write("starting\n");
 		assert.match(
 			text(await manuallyPromote(s, call)),
-			/^The user pressed ctrl\+shift\+b after 120 s: this command was deliberately moved to the background as task bg-1, so you are not blocked on it\. Do not run it again or start a sleep in its place\. Its completion is reported automatically and starts your next turn: if nothing else is left to do, end your turn now instead of sleeping or polling\. "listening on" never appeared in the output\.\n\nOutput so far:\nstarting\n$/,
+			/^The user pressed ctrl\+shift\+b after 120 s: this command was deliberately moved to the background as task bg-1, so you are not blocked on it\. Do not run it again or start a sleep in its place\. Continue independent work or end your turn for automatic completion\. Use bash_wait for dependent work instead of sleeping or polling\. "listening on" never appeared in the output\.\n\nOutput so far:\nstarting\n$/,
 		);
 	});
 
