@@ -528,3 +528,24 @@ if (Number(version.split(".")[1]) >= 9) {
     } finally { await f.close(); }
   });
 }
+
+test("codemode can expand a compact task list and read a hidden job by ID", async () => {
+  const code = `
+    const jobs = await Promise.all(Array.from({length:12},(_,n) =>
+      tools.bash({command:"echo build-"+n,background:true})));
+    await tools.bash_wait({ids:jobs.map(j => j.task_id)});
+    const recent = await tools.bash_tasks({});
+    const all = await tools.bash_tasks({all:true});
+    const old = all.tasks.find(task => !recent.tasks.some(t => t.task_id === task.task_id));
+    const log = await tools.bash_output({id:old.task_id});
+    text([recent.tasks.length,recent.hidden_count,all.tasks.length,all.hidden_count,log.output.trim()].join("/"));
+  `;
+  const f = await fixture(undefined,n => n === 1 ? [toolCall("codemode","history",{code})] : []);
+  try {
+    await f.session.prompt("recent jobs");
+    const result = f.session.messages.find(m => m.role === "toolResult" && m.toolCallId === "history");
+    assert.equal(result.isError, false, JSON.stringify(result.content));
+    assert.match(result.content.map(part => part.text).join("\n"), /10\/2\/12\/0\/build-\d+/);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});

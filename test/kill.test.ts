@@ -68,8 +68,8 @@ describe("bash_tasks", () => {
 		await clock.advance(4000);
 		const lines = text(await s.toolCall("bash_tasks", {})).split("\n");
 		assert.deepEqual(lines, [
-			`${finished} | exited (code 3) | 2.0s | echo hi; exit 3`,
 			`${running} | running | 4.0s | sleep 30`,
+			`${finished} | exited (code 3) | 2.0s | echo hi; exit 3`,
 		]);
 	});
 
@@ -176,8 +176,8 @@ describe("bash_kill", () => {
 		assert.deepEqual(
 			listed.tasks.map(({ task_id, state, exit_code, reason }) => ({ task_id, state, exit_code, reason })),
 			[
-				{ task_id: done, state: "exited", exit_code: 2, reason: undefined },
 				{ task_id: id, state: "killed", exit_code: undefined, reason: "killed by agent" },
+				{ task_id: done, state: "exited", exit_code: 2, reason: undefined },
 			],
 		);
 	});
@@ -380,7 +380,7 @@ describe("/bg", () => {
 		assert.equal(session().hasCommand("bg"), true);
 	});
 
-	it("lists running tasks first, then the most recently started; x asks, then kills the task with one 'killed by user' message and lists again", async () => {
+	it("lists running tasks first, then the most recently finished; x asks, then kills the task with one 'killed by user' message and lists again", async () => {
 		const s = session();
 		const done = await start(s, "echo hi");
 		procs.of(done).exit(0);
@@ -443,12 +443,13 @@ describe("/bg", () => {
 		const pickerOptions = { blocked: { kind: "question", message: "Choose a background task" } };
 		assert.deepEqual(s.dialogs.customOptions, [pickerOptions, undefined, pickerOptions]);
 		assert.equal(output[1], `${id} | running | 0.0s`);
-		assert.equal(output[2], "build");
+		assert.match(output[2], /Watch off .*no deadline .*log updated/);
+		assert.equal(output[3], "build");
 		assert.deepEqual(
-			output.slice(3, -2),
-			Array.from({ length: 17 }, (_, i) => `line ${i + 24}`),
+			output.slice(4, -2),
+			Array.from({ length: 16 }, (_, i) => `line ${i + 25}`),
 		);
-		assert.match(output.at(-2) ?? "", /^lines 24–40 of 40/);
+		assert.match(output.at(-2) ?? "", /^lines 25–40 of 40/);
 		assert.match(list.join("\n"), new RegExp(`${id} \\| running`));
 		assert.deepEqual(procs.of(id).signals, []);
 		assert.match(text(await s.toolCall("bash_output", { id })), /^Task bg-\d+: running\.\nline 1\n/);
@@ -462,12 +463,12 @@ describe("/bg", () => {
 		s.dialogs.keys = [[keys.enter], [keys.escape], [keys.down, keys.enter], [keys.escape], [keys.escape]];
 		await s.command("bg");
 		const [, long, , short] = s.dialogs.screens;
-		assert.deepEqual(short.slice(2, 5), [
+		assert.deepEqual(short.slice(3, 6), [
 			"word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12",
 			"word13 word14 word15 word16 word17 word18 word19 word20",
 			"(no output)",
 		]);
-		assert.deepEqual(long.slice(2, 7), [
+		assert.deepEqual(long.slice(3, 8), [
 			"word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 ⏎ word11 word12",
 			"word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23",
 			"word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34",
@@ -531,10 +532,10 @@ describe("/bg", () => {
 		s.dialogs.keys = [[keys.enter], [append(41), keys.up, append(42), keys.escape], [keys.escape]];
 		await clock.settle(s.command("bg"));
 		const [atBottom, scrolled] = s.dialogs.frames;
-		assert.deepEqual(atBottom.slice(3, -2), lines(25, 41));
-		assert.match(atBottom.at(-2) ?? "", /^lines 25–41 of 41/);
-		assert.deepEqual(scrolled.slice(3, -2), lines(24, 40));
-		assert.match(scrolled.at(-2) ?? "", /^lines 24–40 of 42/);
+		assert.deepEqual(atBottom.slice(4, -2), lines(26, 41));
+		assert.match(atBottom.at(-2) ?? "", /^lines 26–41 of 41/);
+		assert.deepEqual(scrolled.slice(4, -2), lines(25, 40));
+		assert.match(scrolled.at(-2) ?? "", /^lines 25–40 of 42/);
 		const requests = s.dialogs.renderRequests;
 		await clock.advance(5000);
 		assert.equal(s.dialogs.renderRequests, requests);

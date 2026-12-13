@@ -5,60 +5,47 @@
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
-	DynamicBorder,
 	type ExtensionCommandContext,
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
-import {
-	type Component,
-	Container,
-	matchesKey,
-	SelectList,
-	Text,
-	type TUI,
-	truncateToWidth,
-	wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+import { type Component, matchesKey, type TUI, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 import { joinLines, logTail, oneLine, statusLine, taskLine } from "./notify.ts";
+import { type Pick, type Selection, taskList } from "./picker.ts";
 import { killTask, type Registry, refreshedTasks, type Task } from "./registry.ts";
+import { type Listing, listingText, taskActivity, visibleTasks } from "./visibility.ts";
 
 /** How often the open list and output view re-read the registry and the log. */
 const REFRESH_MS = 1000;
 
-type Pick = { task: Task; action: "view" | "kill" };
-
-/** The tasks as `/bg` lists them: running first, then the most recently started. */
-function listed(registry: Registry): Task[] {
-	return refreshedTasks(registry).sort(
-		(a, b) => Number(b.state === "running") - Number(a.state === "running") || b.startedAt - a.startedAt,
-	);
+async function rpcPick(registry: Registry, ctx: ExtensionCommandContext, result: Listing): Promise<void> {
+	const lines = result.tasks.map(taskLine);
+	const more = `Show ${result.hidden} older finished ${result.hidden === 1 ? "task" : "tasks"}`;
+	if (result.hidden) lines.push(more);
+	const choice = await ctx.ui.select("Background tasks (pick one to kill it)", lines);
+	if (result.hidden && choice === more) {
+		await rpcPick(registry, ctx, visibleTasks(refreshedTasks(registry), true));
+		return;
+	}
+	const task = choice === undefined ? undefined : result.tasks[lines.indexOf(choice)];
+	if (task) await confirmKill(registry, task, ctx);
 }
 
 export async function bgCommand(registry: Registry, ctx: ExtensionCommandContext): Promise<void> {
-	const tasks = (): Task[] => listed(registry);
-	if (tasks().length === 0) return ctx.ui.notify("No background tasks.", "info");
-	if (!ctx.hasUI) return ctx.ui.notify(tasks().map(taskLine).join("\n"), "info");
+	const result = visibleTasks(refreshedTasks(registry));
+	if (!result.tasks.length || !ctx.hasUI) return ctx.ui.notify(listingText(result), "info");
 	if (ctx.mode !== "tui") {
-		const list = tasks();
-		const lines = list.map(taskLine);
-		const choice = await ctx.ui.select("Background tasks (pick one to kill it)", lines);
-		const task = choice === undefined ? undefined : list[lines.indexOf(choice)];
-		if (task !== undefined) await confirmKill(registry, task, ctx);
+		await rpcPick(registry, ctx, result);
 		return;
 	}
-	let selected: string | undefined;
-	// The list comes back after each view or kill, with the tasks' current state, until esc.
-	while (tasks().length > 0) {
-		const at = selected;
+	const state: Selection = { all: false, query: "" };
+	while (registry.tasks.size > 0) {
 		const pick = await ctx.ui.custom<Pick | undefined>(
-			(tui, theme, _keys, done) => taskList(registry, at, tui, theme, done),
-			{
-				blocked: { kind: "question", message: "Choose a background task" },
-			},
+			(tui, theme, _keys, done) => taskList(registry, state, tui, theme, done),
+			{ blocked: { kind: "question", message: "Choose a background task" } },
 		);
-		if (pick === undefined) return;
-		selected = pick.task.id;
+		if (!pick) return;
+		state.id = pick.task.id;
 		if (pick.action === "kill") await confirmKill(registry, pick.task, ctx);
 		else await ctx.ui.custom<void>((tui, theme, _keys, done) => outputView(pick.task, tui, theme, done));
 	}
@@ -75,68 +62,8 @@ async function confirmKill(registry: Registry, task: Task, ctx: ExtensionCommand
 		ctx.ui.notify(`Task ${task.id}: the processes it left running survived SIGKILL and are still running.`, "warning");
 }
 
-function taskList(
-	registry: Registry,
-	selectedId: string | undefined,
-	tui: TUI,
-	theme: Theme,
-	done: (pick: Pick | undefined) => void,
-): Component {
-	const accent = (text: string): string => theme.fg("accent", text);
-	const muted = (text: string): string => theme.fg("muted", text);
-	let tasks: Task[] = [];
-	let list: SelectList;
-	const container = new Container();
-	// SelectList cannot swap its items, so each refresh builds a new one and keeps the selected task.
-	const build = (keep: string | undefined, fallback: number): void => {
-		tasks = listed(registry);
-		const items = tasks.map((task) => ({ value: task.id, label: taskLine(task) }));
-		list = new SelectList(items, Math.max(1, Math.min(items.length, 10)), {
-			selectedPrefix: accent,
-			selectedText: accent,
-			description: muted,
-			scrollInfo: muted,
-			noMatch: muted,
-		});
-		const at = tasks.findIndex((task) => task.id === keep);
-		list.setSelectedIndex(at >= 0 ? at : Math.min(fallback, Math.max(0, tasks.length - 1)));
-		list.onSelect = (): void => {
-			const task = current();
-			if (task !== undefined) finish({ task, action: "view" });
-		};
-		list.onCancel = (): void => finish(undefined);
-		container.clear();
-		container.addChild(new DynamicBorder(accent));
-		container.addChild(new Text(accent(theme.bold("Background tasks"))));
-		container.addChild(list);
-		container.addChild(new Text(theme.fg("dim", "↑↓ select • enter view output • x kill • q/esc close")));
-		container.addChild(new DynamicBorder(accent));
-	};
-	const current = (): Task | undefined => tasks.find((task) => task.id === list.getSelectedItem()?.value);
-	const timer = setInterval(() => {
-		build(current()?.id, Math.max(0, tasks.indexOf(current() as Task)));
-		tui.requestRender();
-	}, REFRESH_MS);
-	const finish = (pick: Pick | undefined): void => {
-		clearInterval(timer);
-		done(pick);
-	};
-	build(selectedId, 0);
-	return {
-		render: (width: number): readonly string[] => container.render(width),
-		invalidate: (): void => container.invalidate(),
-		handleInput(data: string): void {
-			const task = current();
-			if (matchesKey(data, "x") && task !== undefined) finish({ task, action: "kill" });
-			else if (matchesKey(data, "q")) finish(undefined);
-			else list.handleInput(data);
-			tui.requestRender();
-		},
-	};
-}
-
-/** Lines of chrome around the output besides the command: two borders, the status line and the hint. */
-const CHROME = 4;
+/** Lines of chrome around the output besides the command: two borders, status, activity and hint. */
+const CHROME = 5;
 
 /** Most rows the command takes in the output view; a longer one is cut with …. */
 const COMMAND_ROWS = 4;
@@ -149,12 +76,13 @@ function commandRows(command: string, width: number): string[] {
 }
 
 /** The end of the task's log, scrollable, opened at the bottom and following the log while it is there. Never moves the read position. */
-function outputView(task: Task, tui: TUI, theme: Theme, done: () => void): Component {
+function outputView(task: Task, tui: TUI, theme: Theme, done: () => void): Component & { dispose(): void } {
 	const read = (): { lines: string[]; cut: boolean } => {
 		const { text, cut } = logTail(task, DEFAULT_MAX_LINES, DEFAULT_MAX_BYTES);
 		return { lines: (text === "" ? "(no output)" : text).replace(/\t/g, "    ").split("\n"), cut };
 	};
 	let { lines, cut } = read();
+	let activity = taskActivity(task);
 	let rows: string[] = [];
 	let command: string[] = [];
 	let wrappedAt = 0;
@@ -168,11 +96,14 @@ function outputView(task: Task, tui: TUI, theme: Theme, done: () => void): Compo
 		clamp();
 		const atBottom = top >= rows.length - height();
 		({ lines, cut } = read());
+		activity = taskActivity(task);
 		wrappedAt = 0; // render wraps the new lines
 		if (atBottom) top = Number.POSITIVE_INFINITY;
 		tui.requestRender();
 	}, REFRESH_MS);
 	return {
+		capturesViewportInput: true,
+		dispose: (): void => clearInterval(timer),
 		render(width: number): string[] {
 			if (width !== wrappedAt) {
 				rows = lines.flatMap((line) => wrapTextWithAnsi(line, width));
@@ -186,6 +117,7 @@ function outputView(task: Task, tui: TUI, theme: Theme, done: () => void): Compo
 			return [
 				border,
 				truncateToWidth(theme.fg("accent", theme.bold(statusLine(task))), width),
+				truncateToWidth(theme.fg("dim", activity), width),
 				...command.map((row) => theme.fg("muted", row)),
 				...body,
 				truncateToWidth(theme.fg("dim", `${where} • ↑↓ pgup pgdn home end scroll • esc back`), width),

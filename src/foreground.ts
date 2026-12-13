@@ -277,7 +277,7 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 				}
 				registry.foreground.add(handle);
 				if (timeout !== undefined) timer = setTimeout(() => stop(new Error(`timeout:${timeout}`)), timeout * 1000);
-				if (ctx.hasUI)
+				if (process.env.PI_BG_BASH_HINT !== "0" && ctx.hasUI)
 					hintTimer = setTimeout(() => {
 						try {
 							if (!ctx.hasUI) return;

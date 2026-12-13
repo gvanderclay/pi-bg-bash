@@ -9,7 +9,9 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_wait`, `bas
 - The extension is the `.ts` files in `src/`. `src/index.ts` is the entry Pi
   loads and registers the tools; `registry.ts` holds the tasks and the poller,
   `launch.ts` the wrapper and the crash watcher, `foreground.ts` foreground
-  calls and promotion, `bg.ts` the `/bg` command, `debug.ts` the opt-in debug log, `kill.ts` the group kill, `port.ts` the only contact
+  calls and promotion, `bg.ts` the `/bg` command, `picker.ts` its task list,
+  `visibility.ts` the history limit, `widget.ts` the live previews, `debug.ts`
+  the opt-in debug log, `kill.ts` the group kill, `port.ts` the only contact
   with real processes, `logs.ts`, `gzip.ts` and `logview.ts` the logs, `output.ts`
   `bash_output`, `wait.ts` the task subscriptions and result collection,
   `session.ts` the session table, `completion.ts` and `notify.ts` the completion

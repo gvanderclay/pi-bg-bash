@@ -98,7 +98,9 @@ export async function gzipLog(task: Task): Promise<void> {
 		// A late marker must also be hidden after the switch to gzip, even
 		// if the completion tail could not be read.
 		locateMarker(task);
+		const written = statSync(plain).mtimeMs;
 		task.gzipIndex = await writeGzip(plain, gz);
+		task.archivedWriteMs = written;
 	} catch (error) {
 		try {
 			rmSync(gz, { force: true, recursive: true });

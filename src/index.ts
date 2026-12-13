@@ -15,7 +15,7 @@ import { declareUnlessReachable } from "./deferred.ts";
 import { checkTimeout, completionGuidance, foregroundRuns, runForeground } from "./foreground.ts";
 import { GRACE_MS } from "./kill.ts";
 import { cleanupOldLogs } from "./logs.ts";
-import { stateData, stateText, taskData, taskLine } from "./notify.ts";
+import { stateData, stateText, taskData } from "./notify.ts";
 import { readOutput } from "./output.ts";
 import {
 	attach,
@@ -30,9 +30,11 @@ import {
 } from "./registry.ts";
 import { withTaskTimer } from "./render.ts";
 import { liveTasks } from "./session.ts";
+import { listingText, visibleTasks } from "./visibility.ts";
 import { DEFAULT_WAIT, MAX_WAIT, observeWaits, releaseUnseenWaits, WAIT_IDS, waitForTasks } from "./wait.ts";
 import { startWatch, validateContains, WATCH_LIMIT } from "./watch.ts";
 import { finishOutputRun, observeOutput, recordKill, resumeOutput, settleOutput, stopOutput } from "./watch-events.ts";
+import { stopWidget } from "./widget.ts";
 
 const BACKGROUND_DESCRIPTION =
 	"Set `background: true` for a command you expect to outlast a minute or two. " +
@@ -299,16 +301,19 @@ export default function (pi: ExtensionAPI): void {
 		name: "bash_tasks",
 		label: "bash_tasks",
 		exposure: "deferred",
-		description: "List this session's background tasks, including finished tasks.",
-		parameters: Type.Object({}),
-		outputSchema: Type.Object({ tasks: Type.Array(Type.Object(TASK_FIELDS)) }),
+		description:
+			"List all running tasks and the 10 most recently finished in this session. Pass all:true for the full history. Hidden IDs remain usable.",
+		parameters: Type.Object({ all: Type.Optional(Type.Boolean({ default: false })) }),
+		outputSchema: Type.Object({
+			tasks: Type.Array(Type.Object(TASK_FIELDS)),
+			hidden_count: Type.Integer({ minimum: 0 }),
+		}),
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-		async execute(_id, _params, _signal, _onUpdate, ctx) {
-			const tasks = refreshedTasks(bind(ctx));
-			const text = tasks.length === 0 ? "No background tasks." : tasks.map(taskLine).join("\n");
+		async execute(_id, params, _signal, _onUpdate, ctx) {
+			const result = visibleTasks(refreshedTasks(bind(ctx)), params.all);
 			return {
-				structuredContent: { tasks: tasks.map(taskData) },
-				content: [{ type: "text", text }],
+				structuredContent: { tasks: result.tasks.map(taskData), hidden_count: result.hidden },
+				content: [{ type: "text", text: listingText(result) }],
 				details: undefined,
 			};
 		},
@@ -406,6 +411,7 @@ export default function (pi: ExtensionAPI): void {
 		const registry = bind(ctx);
 		if (event.reason !== "reload") await endSession(registry);
 		else {
+			stopWidget(registry);
 			registry.pi = undefined;
 			registry.ctx = undefined;
 		}

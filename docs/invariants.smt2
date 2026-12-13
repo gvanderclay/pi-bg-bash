@@ -555,3 +555,32 @@
  (=> (or priorSeen (< others (- n 1))) (not eligible)))))
 (check-sat)
 (pop)
+
+; The presentation partitions, without removing any tasks. A non-empty
+; command filter shows all matching tasks. Only an unfiltered, compact
+; listing hides old results. The widget counts every running job once.
+(push)
+(declare-const running Int)
+(declare-const finished Int)
+(declare-const expanded Bool)
+(declare-const filtered Bool)
+(assert (and (>= running 0) (>= finished 0)))
+(define-fun compact () Bool (not (or expanded filtered)))
+(define-fun recent () Int (ite (and compact (> finished 10)) 10 finished))
+(define-fun hidden () Int (- finished recent))
+(define-fun rows () Int (ite (> running 4) 4 running))
+(define-fun overflow () Int (- running rows))
+(echo "Compact history and widget account for all matching jobs")
+(check-sat)
+(assert (not (and
+  (<= 0 hidden finished)
+  (<= running (+ running recent) (+ running finished))
+  (= (+ running recent hidden) (+ running finished))
+  (= (> hidden 0) (and compact (> finished 10)))
+  (=> compact (<= recent 10))
+  (<= 0 rows 4)
+  (>= overflow 0)
+  (= (+ rows overflow) running)
+  (= (> overflow 0) (> running 4)))))
+(check-sat)
+(pop)

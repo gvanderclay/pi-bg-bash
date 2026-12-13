@@ -29,6 +29,9 @@ process.env.XDG_STATE_HOME = stateHome;
 /** Pi's agent dir, so `<agent dir>/bin` is a known, test-owned directory. */
 export const agentDir = join(root, "agent");
 process.env.PI_CODING_AGENT_DIR = agentDir;
+// Set display preferences per test, independent of the developer’s shell.
+delete process.env.PI_BG_BASH_WIDGET;
+delete process.env.PI_BG_BASH_HINT;
 // Pi puts `<agent dir>/bin` first on PATH unless it is already there: keep it
 // out of the ambient PATH so a test sees whether the extension added it.
 process.env.PATH = (process.env.PATH ?? "")
@@ -114,6 +117,7 @@ export function session(
 	 * dropped) and the keys typed into it, one list per component, in order.
 	 */
 	const dialogs = {
+		width: 80,
 		selects: [] as { title: string; options: string[] }[],
 		notices: [] as string[],
 		answer: (_options: string[]) => undefined as string | undefined,
@@ -182,13 +186,13 @@ export function session(
 					open = false;
 					resolve(result);
 				});
-				dialogs.screens.push(component.render(80));
+				dialogs.screens.push(component.render(dialogs.width));
 				for (const step of dialogs.keys.shift() ?? []) {
 					if (!open) break;
 					if (typeof step === "string") component.handleInput(step);
 					else {
 						step();
-						dialogs.frames.push(component.render(80));
+						dialogs.frames.push(component.render(dialogs.width));
 					}
 				}
 				if (open) reject(new Error("a custom component was left open: script its keys in dialogs.keys"));
@@ -197,8 +201,14 @@ export function session(
 			if (faults.failFooter) throw new Error("This extension ctx is stale");
 			statuses.push({ key, text });
 		},
-		setWidget: (key: string, content: string[] | undefined, options?: { placement?: string }) => {
-			widgets.push({ key, content, placement: options?.placement });
+		setWidget: (
+			key: string,
+			content: string[] | undefined | ((tui: unknown, theme: unknown) => { render(width: number): string[] }),
+			options?: { placement?: string },
+		) => {
+			const theme = { fg: (_color: string, value: string) => value, bold: (value: string) => value };
+			const lines = typeof content === "function" ? content({}, theme).render(dialogs.width) : content;
+			widgets.push({ key, content: lines, placement: options?.placement });
 		},
 	};
 	const ctx = {

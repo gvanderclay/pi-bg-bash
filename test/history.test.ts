@@ -248,7 +248,7 @@ it("/bg task selection, wrapped command rows and view-only reads stay independen
 				s.dialogs.keys = [[keys.enter], ["q"], ["q"]];
 				await s.command("bg");
 				const screen = s.dialogs.screens[1];
-				const rows = screen.slice(2, screen.indexOf("body"));
+				const rows = screen.slice(3, screen.indexOf("body"));
 				assert.ok(screen[1].includes(id));
 				assert.equal(rows.length, Math.min(4, Math.ceil(length / 80)));
 				assert.equal(stripTerminalSequences(rows.join("")), length > 320 ? `${"x".repeat(319)}…` : command);
