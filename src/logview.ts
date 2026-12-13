@@ -66,6 +66,49 @@ function scanMarker(task: Task, fd: number, size: number): Marker | undefined {
 	return undefined;
 }
 
+/** Deliver at most this many log bytes before yielding to the event loop. */
+export const FOREGROUND_BYTES = 128 * 1024;
+
+export type ForegroundSlice = {
+	data: Buffer;
+	marker?: Marker;
+	/** Physical snapshot boundary, fixed across successive chunks of a burst. */
+	end: number;
+	more: boolean;
+	newer: boolean;
+};
+
+/** A live foreground log is plain. Scan only to the next chunk boundary
+ * plus one marker of lookahead. In particular, discovering whether a
+ * command exited must not read the entire backlog before the first yield. */
+export function foregroundSlice(task: Task, position: number, through = Number.POSITIVE_INFINITY): ForegroundSlice {
+	const fd = openSync(task.logPath, "r");
+	try {
+		const size = fstatSync(fd).size;
+		const end = Math.min(size, through);
+		const next = position + FOREGROUND_BYTES;
+		if (!task.marker) {
+			const scanEnd = Math.min(end, next + markerNeedle(task.nonce).length + TAIL);
+			scanMarker(task, fd, scanEnd);
+		}
+		const view = viewFor(
+			task,
+			end,
+			(a, b) => readRange(fd, a, b),
+			() => {},
+		);
+		return {
+			data: view.read(position, Math.min(view.size, next)),
+			marker: view.marker,
+			end,
+			more: view.size > next,
+			newer: size > end,
+		};
+	} finally {
+		closeSync(fd);
+	}
+}
+
 /** An open log with the marker cut out. */
 export type View = {
 	/** Size of the log without the marker. */

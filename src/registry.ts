@@ -80,6 +80,8 @@ export type Task = {
 	killing?: Promise<StopResult>;
 	/** Where `bash_output` will next read; the completion tail never moves it. */
 	readPosition: number;
+	/** Serialize cursor reads across asynchronous regex work and reloads. */
+	cursorQueue?: Promise<void>;
 	/** The last output page preceded discovery of the exit marker. */
 	readBeforeMarker?: boolean;
 	notified: boolean;

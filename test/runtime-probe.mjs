@@ -549,3 +549,70 @@ test("codemode can expand a compact task list and read a hidden job by ID", asyn
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
+
+test("independent filtered pages round-trip through codemode without consuming output", async () => {
+  const code = `
+    const {task_id:id} = await tools.bash({command:"echo first; echo second",background:true});
+    await tools.bash_wait({ids:[id]});
+    const page = await tools.bash_output({id,offset:6,filter:"^second$"});
+    const eof = await tools.bash_output({id,offset:page.next_offset});
+    const shared = await tools.bash_output({id});
+    text([page.next_offset,page.output,eof.unread_bytes,shared.output.split("\\n").join("+")].join("/"));
+  `;
+  const f = await fixture(undefined, (n) => (n === 1 ? [toolCall("codemode", "pages", { code })] : []));
+  try {
+    await f.session.prompt("read independent pages");
+    const result = f.session.messages.find((m) => m.role === "toolResult" && m.toolCallId === "pages");
+    assert.equal(result.isError, false, JSON.stringify(result.content));
+    assert.ok(result.content.some((part) => part.text === "13/second/0/first+second"));
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test("aborting a nested filter discards its work and keeps the shared read position", async () => {
+  const code = `
+    const {task_id:id} = await tools.bash({command:"cat lines",background:true});
+    await tools.bash_wait({ids:[id]});
+    text(await tools.bash_output({id,filter:"^(0+)+$"}));
+  `;
+  const f = await fixture(undefined, (n) => (n === 1 ? [toolCall("codemode", "filter", { code })] : []));
+  try {
+    writeFileSync(join(f.directory, "lines"), "0".repeat(40000) + "!\n");
+    const run = f.session.prompt("interrupt a filter");
+    await until(() => f.registry.tasks.get("bg-1")?.cursorQueue, "filter started");
+    await f.session.abort();
+    await run;
+    const task = f.registry.tasks.get("bg-1");
+    await until(() => !task.cursorQueue, "filter released");
+    assert.equal(task.readPosition, 0);
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test("promotion across a 128 KiB UTF-8 boundary delivers later bytes exactly once", async () => {
+  const code = `
+    const job = await tools.bash({command:"cat burst; sleep 1; echo late",waitFor:"🌱 ready"});
+    await tools.bash_wait({ids:[job.task_id]});
+    const tail = await tools.bash_output({id:job.task_id});
+    text([job.task_id,job.truncated && !!job.full_output_path,job.output.trimEnd().endsWith("🌱 ready"),tail.output,tail.next_offset].join("/"));
+  `;
+  const f = await fixture(undefined, (n) => (n === 1 ? [toolCall("codemode", "burst", { code })] : []));
+  try {
+    const burst = "x".repeat(9 * 128 * 1024 - 2) + "🌱 ready\n";
+    writeFileSync(join(f.directory, "burst"), burst);
+    await f.session.prompt("read the rest after promotion");
+    const result = f.session.messages.find((m) => m.role === "toolResult" && m.toolCallId === "burst");
+    assert.equal(result.isError, false, JSON.stringify(result.content).slice(0, 500));
+    assert.ok(
+      result.content.some((part) => part.text === "bg-1/true/true/late/" + Buffer.byteLength(burst + "late\n")),
+      JSON.stringify(result.content).slice(0, 500),
+    );
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.close();
+  }
+});

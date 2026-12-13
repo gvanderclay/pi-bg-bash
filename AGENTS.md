@@ -10,10 +10,12 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_wait`, `bas
   loads and registers the tools; `registry.ts` holds the tasks and the poller,
   `launch.ts` the wrapper and the crash watcher, `foreground.ts` foreground
   calls and promotion, `bg.ts` the `/bg` command, `picker.ts` its task list,
+  `viewer.ts` and `log-browser.ts` the live viewer and history search,
   `visibility.ts` the history limit, `widget.ts` the live previews, `debug.ts`
   the opt-in debug log, `kill.ts` the group kill, `port.ts` the only contact
   with real processes, `logs.ts`, `gzip.ts` and `logview.ts` the logs, `output.ts`
-  `bash_output`, `wait.ts` the task subscriptions and result collection,
+  `bash_output` and viewer pages, `filter.ts` the regex workers,
+  `wait.ts` the task subscriptions and result collection,
   `session.ts` the session table, `completion.ts` and `notify.ts` the completion
   window and messages, and `sanitize.ts` the output stripping.
 - Tests and their shared harness are in `test/`. `behaviour.ts` installs fake
@@ -35,7 +37,9 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_wait`, `bas
   scenarios against the installed Pi with deterministic local replies.
   Development and CI use Pi 1.10.0.
   `node scripts/benchmark-completions.mjs` measures parallel exits and model
-  requests. Both accept an alternate Pi `node_modules` directory.
+  requests. `node scripts/benchmark-execution.mjs` measures marker scans,
+  foreground output, memory and event-loop delay. All three accept an
+  alternate Pi `node_modules` directory.
 - `node scripts/check-pack.mjs` after changing `package.json` `files` or adding
   a file under `src/`. Every `.ts` file under `src/` must be packed. It also
   packs the bundle and loads it into the project's Pi, so run `pnpm install`

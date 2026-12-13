@@ -29,7 +29,11 @@ instead of hanging it.
 - **Behaviour tests** use `test/behaviour.ts` to install and restore the fake
   clock and process port. `test/agent.ts` adds the completion host and agent
   events for observation, recovery and overlapping wait tests.
-  `test/visibility.test.ts` exercises the picker, live widget and hidden IDs. The extension
+  `test/visibility.test.ts` exercises the picker, live widget and hidden IDs.
+  `test/viewer.test.ts` checks live scrolling and search, `test/position.test.ts`
+  covers independent cursors and `test/bursts.test.ts` checks foreground
+  output across multiple reads. Regex timeouts use the real clock in
+  `test/contract.test.ts`. The extension
   runs over a scripted fake process table behind the process port, on
   `node:test` mock timers that start at the real now. The test decides when a
   task writes, exits (writing the marker with its nonce), traps SIGTERM, leaves a
@@ -76,7 +80,13 @@ exit to model request, checks the normalized request context and counts
 actual requests in a local Pi session. The benchmark accepts the same
 alternate installation path as the runtime probe.
 
-## Log benchmark
+## Execution and log benchmarks
+
+Run `node scripts/benchmark-execution.mjs` to time cold and incremental
+marker scans and the 128 KiB reads that drain a large foreground burst.
+It also runs one and eight concurrent 4 MiB commands in a local Pi session,
+checks the final output and reports throughput, sampled process memory
+and event-loop delay. It accepts the same alternate installation path.
 
 Run `node scripts/benchmark-logs.mjs` to compare successive `bash_output`
 pages on 1, 16 and 96 MiB synthetic logs. It checks each page and cursor

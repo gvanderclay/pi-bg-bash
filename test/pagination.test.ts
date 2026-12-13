@@ -7,7 +7,7 @@ import * as fc from "fast-check";
 import { gzipLog } from "../src/logs.ts";
 import { openView } from "../src/logview.ts";
 import { logTail } from "../src/notify.ts";
-import { type OutputOptions, readOutput } from "../src/output.ts";
+import { type OutputOptions, readOutput, readToolOutput } from "../src/output.ts";
 import type { Task } from "../src/registry.ts";
 import { sanitize } from "../src/sanitize.ts";
 import { fixture } from "./behaviour.ts";
@@ -121,13 +121,14 @@ it("oldest pages partition a finished byte stream without splitting a UTF-8 sequ
 	);
 });
 
-function snapshot(task: Task, options: OutputOptions[]) {
+async function snapshot(task: Task, options: OutputOptions[]) {
 	const view = openView(task);
 	try {
 		const raw = view.read(0, view.size);
 		const tail = logTail(task);
 		assert.equal(task.readPosition, 0);
-		const pages = options.map((option) => readOutput(task, option));
+		const pages = [];
+		for (const option of options) pages.push(await readToolOutput(task, option));
 		return { raw, tail, pages };
 	} finally {
 		view.close();
@@ -150,14 +151,14 @@ it("plain and gzip give identical bytes, tails, filtered pages and cursors with 
 				proc.write(before);
 				proc.exit(4);
 				proc.write(after);
-				const plain = snapshot(task, options);
+				const plain = await snapshot(task, options);
 				assert.deepEqual(plain.raw, Buffer.concat([before, after]));
 				assert.equal(plain.pages[0].data.exit_code, 4);
 				const cursor = task.readPosition;
 				task.readPosition = 0;
 				await gzipLog(task);
 				assert.ok(task.logPath.endsWith(".gz"));
-				assert.deepEqual(snapshot(task, options), plain);
+				assert.deepEqual(await snapshot(task, options), plain);
 				assert.equal(task.readPosition, cursor);
 			},
 		),

@@ -193,6 +193,26 @@ describe("a foreground command", () => {
 		`echo $$ > ${pidFile}; echo started; while [ ! -f ${gate} ]; do sleep 0.02; done; ${after}`;
 	const pidOf = async (pidFile: string) => Number(await fileHas(pidFile));
 
+	it("promotes across large foreground reads and continues from the same byte in the archived log", async () => {
+		const s = session();
+		const payload = scratch("burst");
+		const gate = scratch("burst-gate");
+		const prefix = "x".repeat(3 * 128 * 1024 - 2);
+		const burst = `${prefix}🌱 ready\n`;
+		writeFileSync(payload, burst);
+		const command = `cat "${payload}"; while [ ! -f "${gate}" ]; do sleep 0.02; done; echo finished`;
+		const result = await s.toolCall("bash", { command, waitFor: "🌱 ready", timeout: 10 });
+		writeFileSync(gate, "");
+		const { task_id: id, output } = result.structuredContent as { task_id: string; output: string };
+		assert.equal(id, "bg-1");
+		assert.ok(output === burst);
+		await waitFor(() => gzipped(s, id), "compressed promoted log", 5000);
+		const read = await s.toolCall("bash_output", { id, offset: prefix.length, filter: "ready" });
+		assert.match(text(read), /🌱 ready\n\[filter: 1 of 2/);
+		assert.equal(s.registry.tasks.get(id)?.readPosition, Buffer.byteLength(burst));
+		assert.equal(await out(s, id), `Task ${id}: exited (code 0).\nfinished`);
+	});
+
 	it("explicit waitFor becomes a task: the same process runs on, detached from the turn, and is reported once", {
 		timeout: 15000,
 	}, async () => {
@@ -670,5 +690,41 @@ describe("Pi shell settings", () => {
 		assert.equal(s.registry.groups.size, 0);
 		assert.equal(s.registry.tasks.size, 0);
 		assert.equal(s.registry.nextId, 1);
+	});
+});
+
+describe("regex filters in real time", () => {
+	it("limits a slow expression without blocking the event loop or consuming a page", async () => {
+		const s = session();
+		const id = await start(s, "printf '%040000d!\\n' 0");
+		await ended(s, id);
+		const task = s.registry.tasks.get(id)!;
+		const call = s.toolCall("bash_output", { id, filter: "^(0+)+$" });
+		const rejected = assert.rejects(call, /filter timed out/);
+		await realSleep(25);
+		assert.ok(task.cursorQueue, "an unrelated timer ran while the filter was pending");
+		const independent = await s.toolCall("bash_output", { id, offset: 39999 });
+		assert.match(text(independent), /0!/);
+		await rejected;
+		assert.equal(task.readPosition, 0);
+		assert.equal(task.readBeforeMarker, undefined);
+		assert.equal(task.cursorQueue, undefined);
+		assert.match(text(await s.toolCall("bash_output", { id, filter: "!$" })), /1 of 1 lines matched/);
+		assert.equal(task.readPosition, 40002);
+	});
+
+	it("cancels active and queued filters, then admits another read", async () => {
+		const s = session();
+		const id = await start(s, "printf '%040000d!\\n' 0");
+		await ended(s, id);
+		const controller = new AbortController();
+		const calls = Array.from({ length: 8 }, () =>
+			assert.rejects(s.toolCall("bash_output", { id, offset: 0, filter: "^(0+)+$" }, controller.signal), /abort/i),
+		);
+		await realSleep(20);
+		controller.abort();
+		await Promise.all(calls);
+		assert.equal(s.registry.tasks.get(id)?.readPosition, 0);
+		assert.match(text(await s.toolCall("bash_output", { id, filter: "^missing$" })), /no lines matched/);
 	});
 });
