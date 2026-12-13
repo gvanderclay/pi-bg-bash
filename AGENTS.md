@@ -10,11 +10,12 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_kill` and
   loads and registers the tools; `registry.ts` holds the tasks and the poller,
   `launch.ts` the wrapper and the crash watcher, `foreground.ts` foreground
   calls and promotion, `bg.ts` the `/bg` command, `debug.ts` the opt-in debug log, `kill.ts` the group kill, `port.ts` the only contact
-  with real processes, `logs.ts` and `logview.ts` the logs, `output.ts`
+  with real processes, `logs.ts`, `gzip.ts` and `logview.ts` the logs, `output.ts`
   `bash_output`, `notify.ts` the completion message, and `sanitize.ts` the
   output stripping.
-- Tests and their helper (`harness.ts`) are in `test/`. Nothing under `test/`
-  is published; `scripts/check-pack.mjs` enforces that.
+- Tests and their shared harness are in `test/`. `behaviour.ts` installs fake
+  time and processes. `agent.ts` supplies completion-host and Pi event fixtures.
+  `scripts/check-pack.mjs` checks that nothing under `test/` is published.
 
 ## Checks
 
@@ -22,6 +23,13 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_kill` and
   tests. Run it before every commit; CI runs the same on Node 22.19 and 24,
   on Linux, with a fresh `HOME` and no `PI_CODING_AGENT_DIR`.
 - A single file: `node --test test/kill.test.ts`.
+- Generated tests use fixed fast-check seeds. `resetScenario` in
+  `test/behaviour.ts` isolates cases that advance mock time. See
+  `docs/invariants.md` for replay and the optional Z3 checks
+  (`node scripts/prove-invariants.mjs`). `node scripts/benchmark-logs.mjs`
+  compares single-member and indexed gzip page reads outside CI.
+- `node test/runtime-probe.mjs` runs the optional real-time Pi session
+  scenarios against the installed Pi with deterministic local replies.
 - `node scripts/check-pack.mjs` after changing `package.json` `files` or adding
   a file under `src/`. Every `.ts` file under `src/` must be packed. It also
   packs the bundle and loads it into the project's Pi, so run `pnpm install`

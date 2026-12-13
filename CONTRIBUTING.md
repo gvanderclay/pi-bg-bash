@@ -53,6 +53,18 @@ instead of hanging it.
   killed with the `__PI_BG_LIMIT__` marker). `PI_BG_BASH_GRACE_MS` shortens the
   kill's grace period.
 
+## Properties and invariants
+
+Generated tests use seeded fast-check properties. Use `resetScenario` from
+`test/behaviour.ts` between independent cases that advance mock time. For
+the history of each regression, instructions to replay a shrunk failure, and
+the optional Z3 model checks, see [invariants](docs/invariants.md).
+
+Run `node test/runtime-probe.mjs` to exercise codemode, steering and
+completion holds in the installed Pi on real time. This optional check
+uses deterministic replies without network access or provider credentials.
+The original path argument still selects a separate Pi 1.4 installation.
+
 ## Log benchmark
 
 Run `node scripts/benchmark-logs.mjs` to compare successive `bash_output`
