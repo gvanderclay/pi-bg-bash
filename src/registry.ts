@@ -43,6 +43,8 @@ export type Task = {
 	terminalSeen?: boolean;
 	/** Per-task delivery survives batching and reload until request observation. */
 	completion?: Delivery;
+	/** Active waits and unobserved wait results delay ordinary delivery. */
+	waiters?: number;
 	archiving?: boolean;
 	holdId?: string;
 	killCallId?: string;
@@ -126,6 +128,8 @@ export function forgetGroup({ groups }: Registry, group: ProcessGroup): void {
  */
 export async function endSession(registry: Registry): Promise<void> {
 	registry.ending = true;
+	for (const subscriber of registry.subscribers ?? []) subscriber();
+	for (const collection of registry.collections ?? []) collection.finish(false);
 	registry.onExit = undefined;
 	discardCompletions(registry);
 	stopTimers(registry);
@@ -245,7 +249,7 @@ function checkLogLimits(registry: Registry): void {
 /** A task the poller still has work for: running, or ended and not yet reported. */
 function hasPending(registry: Registry): boolean {
 	for (const task of registry.tasks.values())
-		if (task.state === "running" || (!task.notified && !registry.output?.paused)) return true;
+		if (task.state === "running" || (!task.notified && !registry.output?.paused && !task.waiters)) return true;
 	return outputPending(registry);
 }
 
@@ -294,6 +298,7 @@ function settleTask(registry: Registry, task: Task, marker?: Marker, reason?: Ki
 	if (registry.ending) return;
 	finalizeOutput(registry, task);
 	queueCompletion(registry, task);
+	for (const subscriber of registry.subscribers ?? []) subscriber(task);
 }
 
 /** All task views reconcile a snapshot before displaying it. */

@@ -12,7 +12,7 @@ import { type TObject, Type } from "typebox";
 import { bgCommand } from "./bg.ts";
 import { rotateDebugLog } from "./debug.ts";
 import { declareUnlessReachable } from "./deferred.ts";
-import { COMPLETION_TEXT, checkTimeout, foregroundRuns, runForeground } from "./foreground.ts";
+import { checkTimeout, completionGuidance, foregroundRuns, runForeground } from "./foreground.ts";
 import { GRACE_MS } from "./kill.ts";
 import { cleanupOldLogs } from "./logs.ts";
 import { stateData, stateText, taskData, taskLine } from "./notify.ts";
@@ -30,13 +30,15 @@ import {
 } from "./registry.ts";
 import { withTaskTimer } from "./render.ts";
 import { liveTasks } from "./session.ts";
+import { DEFAULT_WAIT, MAX_WAIT, observeWaits, releaseUnseenWaits, WAIT_IDS, waitForTasks } from "./wait.ts";
 import { startWatch, validateContains, WATCH_LIMIT } from "./watch.ts";
 import { finishOutputRun, observeOutput, recordKill, resumeOutput, settleOutput, stopOutput } from "./watch-events.ts";
 
 const BACKGROUND_DESCRIPTION =
 	"Set `background: true` for a command you expect to outlast a minute or two. " +
-	"It returns task_id immediately; exit status and tail arrive on exit, waking an idle agent, " +
+	"It returns task_id immediately. Continue independent work while a live session reports exits, " +
 	"so do not sleep or poll `bash_output` to wait for it. " +
+	"Use bash_wait only when the next step depends on results or before a print/JSON run ends. " +
 	"For external waits such as CI, background one blocking command like `gh run watch <run-id> --exit-status` or `gh pr checks <number> --watch` " +
 	"instead of running `sleep N` and a check yourself. " +
 	"Otherwise bash waits for command exit and returns its output; " +
@@ -47,7 +49,7 @@ const BACKGROUND_DESCRIPTION =
  * reaches them without costing the prompt cache. bash's `task_id` names
  * bash_kill, and unknown-id errors name bash_tasks.
  */
-const DEFERRED_TOOLS = ["bash_tasks", "bash_kill"];
+const DEFERRED_TOOLS = ["bash_tasks", "bash_kill", "bash_wait"];
 
 const TASK_ID = Type.String({ description: "Task id from bash in this session" });
 
@@ -122,7 +124,7 @@ export default function (pi: ExtensionAPI): void {
 			exit_code: Type.Optional(Type.Number({ description: "Absent when task_id is set" })),
 			task_id: Type.Optional(
 				Type.String({
-					description: "Background handle for bash_output, bash_watch or bash_kill",
+					description: "Background handle for bash_output, bash_watch, bash_wait or bash_kill",
 				}),
 			),
 		}),
@@ -152,7 +154,7 @@ export default function (pi: ExtensionAPI): void {
 				content: [
 					{
 						type: "text",
-						text: `Started background task ${task.id}. ${COMPLETION_TEXT}`,
+						text: `Started background task ${task.id}. ${completionGuidance(ctx)}`,
 					},
 				],
 				details: undefined,
@@ -257,6 +259,38 @@ export default function (pi: ExtensionAPI): void {
 		},
 	});
 	pi.registerTool({
+		name: "bash_wait",
+		label: "bash_wait",
+		exposure: "deferred",
+		description:
+			"Wait for any or all of 1–32 background tasks when the next step depends on them. Returns partial results on timeout or queued input. Jobs continue. Collected ordinary results suppress pending wakes. Prefer automatic completions during independent work.",
+		parameters: Type.Object({
+			ids: Type.Array(TASK_ID, { minItems: 1, maxItems: WAIT_IDS, uniqueItems: true }),
+			mode: Type.Optional(Type.Union([Type.Literal("any"), Type.Literal("all")], { default: "all" })),
+			timeout: Type.Optional(
+				Type.Number({ exclusiveMinimum: 0, maximum: MAX_WAIT, default: DEFAULT_WAIT, description: "Seconds" }),
+			),
+		}),
+		outputSchema: Type.Object({
+			reason: Type.Union([Type.Literal("completed"), Type.Literal("timeout"), Type.Literal("message")]),
+			waited_ms: Type.Number(),
+			completed: Type.Array(
+				Type.Object({
+					...TASK_FIELDS,
+					watch_summary: Type.Optional(
+						Type.String({ description: "Final watch delivery and loss counts, if watched" }),
+					),
+				}),
+			),
+			running: Type.Array(Type.Object(TASK_FIELDS)),
+		}),
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+		async execute(toolCallId, params, signal, _onUpdate, ctx) {
+			const result = await waitForTasks(bind(ctx), toolCallId, params, signal);
+			return { structuredContent: result.data, content: [{ type: "text", text: result.text }], details: undefined };
+		},
+	});
+	pi.registerTool({
 		name: "bash_tasks",
 		label: "bash_tasks",
 		exposure: "deferred",
@@ -334,10 +368,14 @@ export default function (pi: ExtensionAPI): void {
 		},
 	});
 	pi.on("context_with_system", (event, ctx) => {
-		observeOutput(bind(ctx), event.messages);
+		const registry = bind(ctx);
+		observeOutput(registry, event.messages);
+		observeWaits(registry, event.messages);
 	});
 	pi.on("agent_end", (event, ctx) => {
-		finishOutputRun(bind(ctx), event.messages, ctx.signal?.aborted === true);
+		const registry = bind(ctx);
+		finishOutputRun(registry, event.messages, ctx.signal?.aborted === true);
+		releaseUnseenWaits(registry);
 	});
 	pi.on("agent_settled", (event, ctx) => {
 		const registry = bind(ctx);

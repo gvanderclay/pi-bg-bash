@@ -6,7 +6,21 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `bash_wait` collects any or all of up to 32 jobs with a bounded timeout
+  and steering interruption. Successfully collected ordinary results
+  suppress pending wakes. Held jobs retain their own completion. Updated
+  “declared tools” in `kill.test.ts` and “sets every annotation hint on each
+  tool” in `background.test.ts` for this deferred tool.
+
 ### Changed
+
+- Background and promotion guidance now distinguishes independent work,
+  dependent waits and print/JSON sessions. Updated the promotion tests
+  “returns the task id and the output so far” and “says the text never
+  appeared when the user requests promotion before a match” in
+  `foreground.test.ts`.
 
 - Ordinary exits within 250 ms share a report and a single wake. The
   wrapper now prompts immediate settlement, with polling as a fallback.

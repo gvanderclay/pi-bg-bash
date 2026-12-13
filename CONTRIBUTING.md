@@ -28,7 +28,7 @@ instead of hanging it.
 
 - **Behaviour tests** use `test/behaviour.ts` to install and restore the fake
   clock and process port. `test/agent.ts` adds the completion host and agent
-  events for observation and recovery tests. The extension
+  events for observation, recovery and overlapping wait tests. The extension
   runs over a scripted fake process table behind the process port, on
   `node:test` mock timers that start at the real now. The test decides when a
   task writes, exits (writing the marker with its nonce), traps SIGTERM, leaves a
@@ -60,7 +60,7 @@ Generated tests use seeded fast-check properties. Use `resetScenario` from
 the history of each regression, instructions to replay a shrunk failure, and
 the optional Z3 model checks, see [invariants](docs/invariants.md).
 
-Run `node test/runtime-probe.mjs` to exercise codemode, steering and
+Run `node test/runtime-probe.mjs` to exercise codemode, interruptible waits, steering and
 completion holds in the installed Pi on real time. This optional check
 uses deterministic replies without network access or provider credentials.
 Pass an alternate `node_modules` directory to test another Pi version.

@@ -420,3 +420,95 @@ test("clearing an ordinary batch before the tool gap recovers all eight results 
   parallelJobs(8, {busy:true, clear:true}));
 test("clearing a multipart batch preserves appended parts and recovers the final steer", () =>
   parallelJobs(32, {busy:true, clear:true, large:true}));
+
+async function waiting(commands, tail = "text(result);", options = {}, extra = () => {}) {
+  const results = [];
+  const code = `
+    const jobs = await Promise.all(${JSON.stringify(commands)}.map(command =>
+      tools.bash({ command, background:true, hold:${!!options.hold} })));
+    const result = await tools.bash_wait({ ids: jobs.map(j => j.task_id), mode:"${options.mode ?? "all"}", timeout:10 });
+    ${tail}`;
+  const f = await fixture(pi => {
+    extra(pi);
+    pi.on("tool_result", event => {
+      if (event.toolName === "bash_wait") results.push(event.structuredContent);
+    });
+  }, n => n === 1 ? [toolCall("codemode","waiting",{ code })] : []);
+  const run = f.session.prompt("collect results");
+  return { f, results, run };
+}
+
+test("a nested wait collects eight mixed exits without a redundant wake", async () => {
+  const commands = Array.from({length:8}, (_, i) => `echo build-${i}; exit ${i}`);
+  const {f, results, run} = await waiting(commands);
+  try {
+    await run;
+    assert.equal(results[0]?.reason, "completed", JSON.stringify(f.session.messages.at(-2)));
+    assert.deepEqual(results[0].completed.map(t => t.exit_code), [0,1,2,3,4,5,6,7]);
+    assert.equal(results[0].running.length, 0);
+    await delay(400);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.session.messages.some(m => m.customType === "pi-bg-bash"), false);
+    assert.ok([...f.registry.tasks.values()].every(t => t.terminalSeen && t.terminalObserved && !t.waiters));
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test("any collects one result, leaving the other process alive", async () => {
+  const {f, results, run} = await waiting(["exit 12", "sleep 30"], undefined, {mode:"any"});
+  try {
+    await run;
+    assert.equal(results[0].reason, "completed");
+    assert.equal(results[0].completed[0].exit_code, 12);
+    assert.equal(results[0].running[0].command, "sleep 30");
+    assert.equal(f.registry.tasks.get(results[0].running[0].task_id).state, "running");
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+for (const interrupt of ["steer", "abort"]) {
+  test(interrupt + " interrupts a real nested wait without killing its jobs", async () => {
+    const {f, results, run} = await waiting(["sleep 30", "sleep 31"]);
+    try {
+      await until(() => f.registry.subscribers?.size, "wait subscribed");
+      const before = Date.now();
+      if (interrupt === "steer") await f.session.steer("change of plan");
+      else await f.session.abort();
+      await run;
+      assert.ok(Date.now() - before < 2000);
+      if (interrupt === "steer") {
+        assert.equal(results[0].reason, "message");
+        assert.equal(results[0].running.length, 2);
+        assert.ok(JSON.stringify(f.requests.at(-1).messages).includes("change of plan"));
+      }
+      assert.equal(f.registry.subscribers.size, 0);
+      assert.ok([...f.registry.tasks.values()].every(t => !t.waiters && t.state === "running"));
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}
+
+test("throwing after collection restores the pending completion", async () => {
+  const {f, run} = await waiting(["exit 19"], 'throw new Error("later step failed");');
+  try {
+    await run;
+    await until(() => f.registry.tasks.get("bg-1")?.terminalSeen, "recovered completion");
+    await f.session.agent.waitForIdle();
+    assert.equal(f.requests.length, 3);
+    assert.equal(f.session.messages.filter(m => m.customType === "pi-bg-bash").length, 1);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
+test("a collected held result still requires its individual completion", async () => {
+  const box = {};
+  const {f, run} = await waiting(["exit 6"], undefined, {hold:true}, pi => host(pi, box));
+  try {
+    await run;
+    const task = f.registry.tasks.get("bg-1");
+    await until(() => task.terminalObserved, "held completion");
+    assert.equal(f.session.messages.filter(m => m.customType === "pi-bg-bash").length, 1);
+    assert.equal(globalThis[HOLDS_KEY].holds.get(box.id).get(task.holdId).ready, true);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
