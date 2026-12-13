@@ -43,6 +43,9 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- When Pi reports that saving temporary output failed, a promoted
+  command still gives the model and codemode the live task log path.
+  Ordinary foreground commands retain Pi's `full_output_error`.
 - Foreground and background commands use Pi's effective `shellPath` and
   `shellCommandPrefix` once and keep the original command for display.
 - Both launch paths reject invalid timeouts before spawning. Keyboard

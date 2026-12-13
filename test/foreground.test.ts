@@ -425,6 +425,51 @@ describe("a foreground bash call deliberately moved by the user", () => {
 		}
 	});
 
+	it("uses the live log after promotion even if Pi cannot save a temporary output file", async () => {
+		const before = process.env.TMPDIR;
+		process.env.TMPDIR = join(root, "absent-directory");
+		try {
+			const s = session();
+			const call = s.toolCall("bash", { command: "verbose build", waitFor: "ready" });
+			const proc = await launched();
+			proc.write(`${"1234567890abcdef\n".repeat(70_000)}ready`);
+			const result = await clock.settle(call);
+			const log = s.registry.tasks.get("bg-1")!.logPath;
+			assert.ok(text(result).includes(`Full output so far: ${log}`));
+			assert.doesNotMatch(text(result), /Could not save|ENOENT/);
+			const structured = result.structuredContent as Record<string, unknown>;
+			assert.equal(structured.truncated, true);
+			assert.equal(structured.full_output_path, log);
+			assert.equal("full_output_error" in structured, false);
+			proc.write("next\n");
+			assert.match(text(await s.toolCall("bash_output", { id: "bg-1" })), /next/);
+		} finally {
+			if (before === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = before;
+		}
+	});
+
+	it("passes Pi's save error through if the command stays in the foreground", async () => {
+		const before = process.env.TMPDIR;
+		process.env.TMPDIR = join(root, "absent-directory");
+		try {
+			const s = session();
+			const call = s.toolCall("bash", { command: "verbose build" });
+			const proc = await launched();
+			proc.write("1234567890abcdef\n".repeat(70_000));
+			proc.exit(0);
+			const result = await clock.settle(call);
+			assert.match(text(result), /Could not save the full output/);
+			const structured = result.structuredContent as Record<string, unknown>;
+			assert.equal(structured.truncated, true);
+			assert.match(String(structured.full_output_error), /ENOENT/);
+			assert.equal("full_output_path" in structured, false);
+		} finally {
+			if (before === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = before;
+		}
+	});
+
 	it("gives scripts the task's log as full_output_path when the structured output passes 1 MiB", async () => {
 		const tmp = join(root, "tmp-structured");
 		mkdirSync(tmp, { recursive: true });

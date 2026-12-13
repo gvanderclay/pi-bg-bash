@@ -13,7 +13,7 @@ const modules = process.argv[2]
 const core = join(modules, "@earendil-works/pi-coding-agent");
 export const version = JSON.parse(readFileSync(join(core, "package.json"), "utf8")).version;
 const project = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-assert.ok(version === project.devDependencies["@earendil-works/pi-coding-agent"] || /^1\.(?:[4-9]|[1-9][0-9]+)\./.test(version), version);
+assert.ok(version === project.devDependencies["@earendil-works/pi-coding-agent"] || /^1\.(?:[5-9]|[1-9][0-9]+)\./.test(version), version);
 // Load the extension against the same SDK and TUI as the session under test.
 if (process.argv[2]) {
   registerHooks({ resolve(specifier, context, nextResolve) {

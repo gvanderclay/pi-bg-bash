@@ -63,7 +63,8 @@ the optional Z3 model checks, see [invariants](docs/invariants.md).
 Run `node test/runtime-probe.mjs` to exercise codemode, interruptible waits, steering and
 completion holds in the installed Pi on real time. This optional check
 uses deterministic replies without network access or provider credentials.
-Pass an alternate `node_modules` directory to test another Pi version.
+Development and CI use Pi 1.10.0. Pass an alternate `node_modules`
+directory to exercise another Pi version, including 1.5.0.
 The probe loads both the SDK and the extension against that installation.
 
 ## Completion benchmark

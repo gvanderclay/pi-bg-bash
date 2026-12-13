@@ -14,6 +14,7 @@ import { StringDecoder } from "node:string_decoder";
 
 import {
 	type BashOperations,
+	type BashToolDetails,
 	createBashToolDefinition,
 	type ExtensionContext,
 	type ExtensionToolContext,
@@ -296,10 +297,16 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 }
 
 /** Pi's "Full output: <temp file>" footer names a file that stops growing at promotion; point at the task's log instead, noting that gzip renames it on completion. */
-function retarget(text: string, piFile: string, task: Task): string {
-	return text.replace(
-		`Full output: ${piFile}]`,
-		`Full output so far: ${task.logPath}; it is gzipped to ${task.logPath}.gz once the task ends. bash_output ${task.id} continues after this.]`,
+function retarget(text: string, details: BashToolDetails | undefined, task: Task): string {
+	const file = details?.fullOutputPath;
+	const failure = details?.fullOutputError;
+	if (file === undefined && failure === undefined) return text;
+	if (file !== undefined) rmSync(file, { force: true });
+	const footer = sanitize(file === undefined ? `Could not save the full output: ${failure}]` : `Full output: ${file}]`);
+	if (!text.endsWith(footer)) return text;
+	return (
+		text.slice(0, -footer.length) +
+		`Full output so far: ${task.logPath}; it is gzipped to ${task.logPath}.gz once the task ends. bash_output ${task.id} continues after this.]`
 	);
 }
 
@@ -363,23 +370,18 @@ export async function runForeground(
 		return { ...result, content };
 	}
 	run.task.toolCallId = toolCallId;
-	let output = result.content[0]?.type === "text" ? result.content[0].text : "";
-	const piFile = result.details?.fullOutputPath;
-	if (piFile !== undefined) {
-		output = retarget(output, piFile, run.task);
-		rmSync(piFile, { force: true }); // frozen at promotion; the task's log is the live copy
-	}
+	const output = retarget(result.content[0]?.type === "text" ? result.content[0].text : "", result.details, run.task);
 	const content = [{ type: "text" as const, text: promotedText(run.task, run, output, ctx) }];
 	const sanitized = (result as { structuredContent?: Record<string, unknown> }).structuredContent;
 	if (sanitized === undefined) return { content, details: undefined };
 	// Pi's exit code is the 0 `exec` resolved with at promotion, not the command's: drop it.
-	const { exit_code: _, ...rest } = sanitized;
+	const { exit_code: _, full_output_error: _tempError, ...rest } = sanitized;
 	return {
 		content,
 		details: undefined,
 		structuredContent: {
 			...rest,
-			...(rest.full_output_path === undefined ? {} : { full_output_path: run.task.logPath }),
+			...(rest.truncated ? { full_output_path: run.task.logPath } : {}),
 			wall_time_seconds: Math.round(run.elapsedMs / 100) / 10,
 			task_id: run.task.id,
 		},
