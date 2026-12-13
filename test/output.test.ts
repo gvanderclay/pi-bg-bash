@@ -200,6 +200,7 @@ describe("bash_output structured result", () => {
 			output: "1\n2",
 			truncated: false,
 			unread_bytes: 2,
+			next_offset: 4,
 		});
 		proc.write("c\n");
 		proc.exit(3); // no poller tick: the read sees the marker first
@@ -212,6 +213,7 @@ describe("bash_output structured result", () => {
 			output: "abc",
 			truncated: false,
 			unread_bytes: 0,
+			next_offset: 8,
 		});
 	});
 
@@ -227,6 +229,7 @@ describe("bash_output structured result", () => {
 			output: "1",
 			truncated: true,
 			unread_bytes: Number(note),
+			next_offset: Buffer.byteLength(seq(1, 2000)),
 		});
 	});
 });

@@ -440,8 +440,9 @@ describe("/bg", () => {
 		s.dialogs.keys = [[keys.enter], [keys.home, keys.escape], [keys.escape]];
 		await s.command("bg");
 		const [, output, list] = s.dialogs.screens;
-		const pickerOptions = { blocked: { kind: "question", message: "Choose a background task" } };
-		assert.deepEqual(s.dialogs.customOptions, [pickerOptions, undefined, pickerOptions]);
+		const overlay = { overlay: true, overlayOptions: { width: "100%" } };
+		const pickerOptions = { ...overlay, blocked: { kind: "question", message: "Choose a background task" } };
+		assert.deepEqual(s.dialogs.customOptions, [pickerOptions, overlay, pickerOptions]);
 		assert.equal(output[1], `${id} | running | 0.0s`);
 		assert.match(output[2], /Watch off .*no deadline .*log updated/);
 		assert.equal(output[3], "build");

@@ -23,7 +23,7 @@ import {
 import { debug, debugError, taskFields } from "./debug.ts";
 import { killGroup, type ProcessGroup } from "./kill.ts";
 import { configuredCommand, SESSION_ENV_KEYS } from "./launch.ts";
-import { markerNeedle, openView, type View } from "./logview.ts";
+import { type ForegroundSlice, foregroundSlice, markerNeedle } from "./logview.ts";
 import { processPort } from "./port.ts";
 import { adopt, forgetGroup, launchGroup, makeTask, type Registry, release, reserve, type Task } from "./registry.ts";
 import { sanitize, streamSanitizer } from "./sanitize.ts";
@@ -77,7 +77,9 @@ function heldBack(data: Buffer, nonce: string, last: boolean): number {
 	const from = data.lastIndexOf(0x0a);
 	if (from < 0 || (last && from === data.length - 1)) return 0;
 	const tail = data.toString("latin1", from);
-	return needle.startsWith(tail) || tail.startsWith(needle) ? data.length - from : 0;
+	const incomplete =
+		needle.startsWith(tail) || (tail.startsWith(needle) && /^\d{0,15}$/.test(tail.slice(needle.length)));
+	return incomplete ? data.length - from : 0;
 }
 
 /** What a promotion leaves for the call's answer: the task and how long the command had run. */
@@ -135,28 +137,39 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 				if (text.includes(waitFor)) run.matched = true;
 				else tail = text.slice(Math.max(0, text.length - (waitFor.length - 1)));
 			};
-			/** Feed everything new in the log (the marker cut out) to `onData`; the marker's exit code once it has appeared. */
-			const pump = (last = false): { code: number } | undefined => {
-				let view: View;
+			/** Drain one bounded piece of a fixed snapshot, preserving partial markers at the live edge. */
+			const pump = (mode: "live" | "promote" | "exit", through?: number): ForegroundSlice | undefined => {
+				let slice: ForegroundSlice;
 				try {
-					view = openView(task);
+					slice = foregroundSlice(task, position, through);
 				} catch (error) {
 					debugError("foreground-view", error, taskFields(task));
-					return undefined; // a log that cannot be read yields no output and no marker now
+					return undefined;
 				}
-				try {
-					if (view.size > position) {
-						const data = view.read(position, view.size);
-						const keep = view.marker === undefined ? heldBack(data, nonce, last) : 0;
-						if (data.length > keep) {
-							onData(data.subarray(0, data.length - keep));
-							scan(data.subarray(0, data.length - keep));
-						}
-						position += data.length - keep;
-					}
-					return view.marker === undefined ? undefined : { code: view.marker.code };
-				} finally {
-					view.close();
+				const { data, marker, more } = slice;
+				// A wrapper that exited between slices can have finished a
+				// marker just beyond this snapshot. Reconcile before flushing LF.
+				const final = !more && !(mode === "exit" && slice.newer);
+				const keep = marker ? 0 : heldBack(data, nonce, mode !== "live" && final);
+				const chunk = data.subarray(0, data.length - keep);
+				if (chunk.length) {
+					scan(chunk);
+					onData(chunk);
+					position += chunk.length;
+				}
+				// Promotion flushes a final LF. The background cursor can later
+				// reconcile it if it turns out to start the marker.
+				if (run.matched && final && keep === 1) {
+					onData(data.subarray(-1));
+					position++;
+				}
+				return slice;
+			};
+			const drainStopped = async (): Promise<void> => {
+				let slice = pump("exit");
+				while (slice?.more) {
+					await new Promise<void>((resume) => setImmediate(resume));
+					slice = pump("exit", slice.end);
 				}
 			};
 			return new Promise((resolve, reject) => {
@@ -167,8 +180,9 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 				let hintTimer: ReturnType<typeof setTimeout> | undefined;
 				let hintShown = false;
 				let exitCode: number | null = null;
-				let promoting = false;
-				const poll: ReturnType<typeof setInterval> = setInterval(check, LOG_POLL_MS);
+				let requested: "shortcut" | "waitFor" | undefined;
+				let drain: ReturnType<typeof setImmediate> | undefined;
+				const poll: ReturnType<typeof setInterval> = setInterval(() => check(), LOG_POLL_MS);
 				/** Drop the hint now: cancel its timer and clear a shown widget, without letting a stale context's UI getters escape. */
 				const clearHint = () => {
 					clearTimeout(hintTimer);
@@ -186,6 +200,7 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 					if (done) return;
 					done = true;
 					clearInterval(poll);
+					clearImmediate(drain);
 					clearTimeout(timer);
 					clearTimeout(lateTimer);
 					clearHint();
@@ -201,32 +216,40 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 						release(registry, reservation);
 						settle();
 					});
-				function check() {
-					if (done) return;
+				function check(through?: number) {
+					if (done || drain) return;
 					try {
 						// Liveness first: the wrapper writes the marker before it exits.
-						const alive = !group.empty && port.pidAlive(group.pid);
+						const alive = !group.empty && !group.exited && port.pidAlive(group.pid);
 						const before = position;
-						const exit = pump();
-						if (exit !== undefined) {
-							// The command ended; keep reading for a late background child's last
-							// writes until the log has been idle (Pi's bash does the same for
-							// inherited pipes, resetting the grace on new output). The hint is
-							// gone the moment the marker is seen, so a fast command never flashes
-							// it during the grace, and a shown one is cleared at once.
-							exitCode = exit.code;
+						const liveMode = requested ? "promote" : "live";
+						const slice = pump(alive ? liveMode : "exit", through);
+						if (slice?.marker) {
+							exitCode = slice.marker.code;
 							clearHint();
+						}
+						// Keep the poll interval from racing a scheduled continuation.
+						// If the wrapper died since the snapshot, reconcile new bytes
+						// before deciding it left no marker.
+						if (slice?.more || (slice?.newer && !alive)) {
+							clearTimeout(lateTimer);
+							lateTimer = undefined;
+							drain = setImmediate(() => {
+								drain = undefined;
+								check(slice.more ? slice.end : undefined);
+							});
+							return;
+						}
+						if (exitCode !== null) {
+							// The idle grace starts only once all the backlog is delivered.
 							if (position > before || lateTimer === undefined) {
 								clearTimeout(lateTimer);
 								lateTimer = setTimeout(() => ended(() => resolve({ exitCode })), LATE_GRACE_MS);
 							}
 						} else if (!alive) {
-							// Gone without a marker: whatever it wrote last is still output.
-							const last = pump(true);
-							ended(() => resolve({ exitCode: last?.code ?? null }));
-						} else if (run.matched && !promoting) {
-							promoting = true;
-							promote("waitFor");
+							ended(() => resolve({ exitCode: null }));
+						} else if (requested || run.matched) {
+							detach(requested ?? "waitFor");
 						}
 					} catch (error) {
 						ended(() => reject(error));
@@ -237,10 +260,10 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 					if (done) return;
 					finish(() => {
 						killGroup(group, "immediate").then(
-							() => {
+							async () => {
 								if (group.empty) forgetGroup(registry, group);
 								try {
-									pump(true);
+									await drainStopped();
 								} catch (error) {
 									debugError("foreground-stop-pump", error, taskFields(task));
 									// the log is gone: nothing more to show
@@ -261,12 +284,14 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 				}
 				/** The one promotion path: register the live process as a task and end `exec` so the delegate returns. */
 				function promote(by: "shortcut" | "waitFor" = "shortcut") {
-					if (done) return;
-					check(); // a command that just ended ends normally
 					if (done || exitCode !== null) return;
+					requested = by;
+					check(); // a command that just ended ends normally
+				}
+				function detach(by: "shortcut" | "waitFor") {
+					if (done) return;
 					debug("promote", { ...taskFields(task), by, elapsedMs: Date.now() - startedAt });
 					finish(() => {
-						pump(true);
 						// The call shows the output up to here; `bash_output` goes on after it.
 						task.readPosition = position;
 						task.readBeforeMarker = task.marker === undefined;

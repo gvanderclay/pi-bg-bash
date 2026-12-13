@@ -48,8 +48,9 @@ next step needs the results, [wait for the jobs](#waiting-for-tasks)
 inside the same codemode script.
 
 Run `/bg` to see running and recently finished tasks. Press `a` to show
-older jobs, `/` to filter commands, enter to view output or `x` to stop
-a job after confirmation. Set `PI_BG_BASH_WIDGET=1` for a live preview
+older jobs, `/` to filter commands, Enter to view output or `x` to stop
+a job after confirmation. Press `/` inside a log to search its history.
+Set `PI_BG_BASH_WIDGET=1` for a live preview
 below the editor. Press
 `ctrl+shift+b` while a foreground command runs to move it to the background
 at once instead of waiting.
@@ -79,8 +80,9 @@ at once instead of waiting.
 - `bash_watch({ id, action?, contains? })` subscribes to output events while a task
   keeps running. It is a native tool, available outside codemode even in
   `codemode.only`. See [Output events and completion holds](#output-events-and-completion-holds).
-- `bash_output({ id, latest?, filter? })` reads a task's output from where the
-  last read stopped, or only the newest output, optionally filtered by a regex.
+- `bash_output({ id, offset?, latest?, filter? })` reads the next page or
+  the newest output, optionally filtered by a regex. Pass a byte offset
+  to read independently of the shared cursor.
 - `bash_wait({ ids, mode?, timeout? })` waits for any or all of up to 32
   tasks and returns a snapshot, including partial results on interruption.
 - `bash_tasks()` lists all running tasks and the ten most recently finished
@@ -241,8 +243,12 @@ A call without `background` runs Pi's own `bash` (`createBashToolDefinition`'s
 `execute`, built per call for the session's cwd) over a custom `operations.exec`
 (`foreground.ts`). That `exec` launches the command through the same wrapper as
 a background task, with Pi's shell, environment and `PI_*` variables as the
-delegate resolved them, and feeds the log to `onData` (polled every 50 ms; a
-trailing partial exit marker is held back, never shown). Output, truncation,
+delegate resolved them, and feeds the log to `onData`. Every 50 ms it checks
+for new data and drains that snapshot in slices of at most 128 KiB per
+command, yielding to the event loop between slices. Marker scanning looks
+ahead by at most one marker and holds back incomplete markers. A promotion
+finishes the current snapshot first, so a command that already exited
+returns its actual result. Output, truncation,
 the error texts (`Command exited with code N`, `Command aborted`, `Command timed
 out after N seconds`) and the `timeout` checks (`Invalid timeout: ...` for a value
 that is not above 0 or exceeds 2147483.647 s) are Pi's. A `timeout` or an abort of
@@ -340,33 +346,48 @@ and nothing else changes. A failed write to the log is dropped, never raised.
 
 ## `bash_output`
 
-`bash_output({ id, latest?, filter? })` reads a task's log — plain or gzipped,
-running or finished.
+`bash_output({ id, offset?, latest?, filter? })` reads a task's log, plain
+or gzipped, running or finished. To inspect the beginning without changing
+what the next ordinary read will see, use a separate byte position.
 
-- Returns the oldest unread output from the task's read position, capped like
-  Pi's `truncateHead` (`DEFAULT_MAX_LINES`, `DEFAULT_MAX_BYTES`). When more
-  is left it says "More remaining" and how many bytes; call again for the next
-  page. The position moves only past what was returned, so calls never overlap.
+```ts
+const first = await tools.bash_output({ id: "bg-1", offset: 0 })
+const next = await tools.bash_output({ id: "bg-1", offset: first.next_offset })
+```
+
+- With no `offset`, each read takes the oldest unread page from the task's
+  shared cursor. Pi's limits apply (2,000 lines or 50 KiB). When more
+  is left it says "More remaining" and how many bytes. Call again for the next
+  page. Concurrent reads of that cursor run in order.
+- With `offset`, the read starts at that zero-based byte position and leaves
+  the shared cursor alone. Use a nonnegative safe integer. Past the end it
+  returns an empty page and the current end position. `next_offset` is the
+  position after the page, including any filtered lines and their newlines.
+  Use it for the next page, since choosing an arbitrary byte can split a
+  UTF-8 character. Offsets address the current log with internal markers removed.
 - A running task's half-written last line waits for its newline. A line too
   long for the read window can be returned in parts at character boundaries.
   If a newline read earlier turns out to be the start of a split exit marker,
-  the next read resumes at that cut, preserving any later child output.
-- `latest: true` returns the newest *unread* output (`truncateTail` limits; the
-  window never starts before the read position) and moves the position to the
-  end of the returned page, reporting the exact number of earlier unread bytes
-  skipped. A pending partial line stays unread. With nothing unread it
+  the shared cursor resumes at that cut, preserving any later child output.
+  A numeric offset describes its own snapshot. Completing a split marker
+  can remove a previously visible newline and shift subsequent bytes by one.
+- `latest: true` takes the newest page at or after the chosen position
+  and reports the exact number of earlier bytes skipped. It advances the
+  shared cursor only when `offset` is omitted. A partial line stays unread.
+  With nothing unread it
   returns "(no new output)".
 - The page limits apply to decoded text. Read positions, skipped bytes and
   `unread_bytes` count raw bytes with the internal markers removed. This holds
   even when decoding replaces one bad byte with a three-byte replacement
   character. The text is stripped (see above) after the page is cut.
-- `filter` is a regex applied to the stripped lines returned, so escape codes
-  do not break a match; the position still moves past every line read,
-  matching or not.
+- `filter` is a JavaScript regex applied to the stripped lines of one page.
+  A worker has 5 seconds to start, then 250 ms to compile and match the
+  expression. Up to four workers can run at once. A successful read advances
+  past every selected line, even if none match. Invalid expressions, timeouts
+  and cancellation leave the shared cursor unchanged.
 - The exit marker is never output. The first line reports the task, worded as
   in `bash_tasks`: `running`, `exited (code N)`, `killed (reason)` or `exit unknown`.
-- An unknown id, or an invalid filter, throws, which Pi reports as an error
-  result.
+- Pi reports an unknown ID, invalid offset or failed filter as a tool error.
 - The completion message's tail is separate and never moves the position.
 
 ## Waiting for tasks
@@ -416,9 +437,9 @@ still reads the text. A task is described by `task_id`, `state` (`running`,
 `exited`, `killed` or `exit-unknown`), `exit_code` only when `exited` and
 `reason` only when `killed`, the same state the text reports.
 
-- `bash_output`: the state fields plus `output` (the text returned, after
-  `filter`; empty when nothing was), `truncated` (more is left, or `latest`
-  skipped some) and `unread_bytes` (raw log bytes not yet read). `state` comes
+- `bash_output` returns the state fields plus `output` (the text after
+  filtering), `truncated` (the page was capped or `latest` skipped some),
+  `next_offset` and `unread_bytes` (raw bytes after that offset). `state` comes
   from the same settlement as the task list, so a task is done when `state` is not
   `running` and `unread_bytes` is 0.
 - `bash_tasks` returns `{ tasks, hidden_count }`. Each entry contains the
@@ -613,13 +634,17 @@ durable scheduler, cross-session subscription or automatic forge action.
   the selection and filter when you go back.
   Enter shows the task's ID, state, runtime, watch status, deadline, log
   bytes and time since the last log write (including any final marker).
-  The command wraps to
-  at most four rows (newlines shown as `⏎`, cut with `…` past four rows),
-  then the end of the selected task's log, stripped like `bash_output`
-  and capped like it (2000 lines or 50 KiB), opened at the bottom and scrolled
-  with the arrows, page up/down, home and end; it re-reads the log every second
-  and follows new output while it is at the bottom (scrolled up, it keeps its
-  place), and never moves `bash_output`'s read position. The list refreshes
+  The command wraps to at most four rows (newlines shown as `⏎`, cut
+  with `…` past four rows). The picker and viewer use overlays so widgets
+  keep their own space when you return to the editor.
+  The viewer opens at the live end, including any partial last line. Use
+  arrows, Page Up/Down and Home to browse the entire log. End follows live
+  output again. It loads sanitized pages of at most 2,000 lines or 50 KiB
+  and never moves the `bash_output` cursor.
+  Press `/`, type a case-sensitive literal (up to 256 UTF-16 units), then
+  Enter to find the newest match. Press `n` for earlier matches. Esc cancels
+  entry or a running search. Searching yields between pages. The viewer
+  refreshes every second and keeps your place when scrolled up. The list refreshes
   every second too, keeping the selected task. `x` asks `Kill <id>?` (for a
   finished task, `Stop what <id> left running?`), showing the command on one
   line (newlines as `⏎`, cut to 200 Unicode code points), and on yes runs the group kill:

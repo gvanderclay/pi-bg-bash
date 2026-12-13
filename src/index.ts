@@ -16,7 +16,7 @@ import { checkTimeout, completionGuidance, foregroundRuns, runForeground } from 
 import { GRACE_MS } from "./kill.ts";
 import { cleanupOldLogs } from "./logs.ts";
 import { stateData, stateText, taskData } from "./notify.ts";
-import { readOutput } from "./output.ts";
+import { readToolOutput } from "./output.ts";
 import {
 	attach,
 	endSession,
@@ -234,28 +234,39 @@ export default function (pi: ExtensionAPI): void {
 		name: "bash_output",
 		label: "bash_output",
 		description:
-			"Read unread task output, capped like bash; advances the read cursor. Returns state and remaining bytes. Completion arrives automatically; do not poll to wait.",
+			"Read the next page of task output. An explicit byte offset leaves the cursor unchanged. Returns next_offset, state and remaining bytes. Do not poll to wait.",
 		parameters: Type.Object({
 			id: TASK_ID,
-			latest: Type.Optional(Type.Boolean({ description: "Skip earlier unread output; return newest" })),
+			offset: Type.Optional(
+				Type.Integer({
+					minimum: 0,
+					maximum: Number.MAX_SAFE_INTEGER,
+					description: "Raw byte offset excluding internal markers. Does not consume output.",
+				}),
+			),
+			latest: Type.Optional(Type.Boolean({ description: "Read the newest output from this position" })),
 			filter: Type.Optional(Type.String({ description: "Regex over this page; return matching lines" })),
 		}),
 		outputSchema: Type.Object({
 			...STATE_FIELDS,
-			output: Type.String({ description: "Unread page after filter" }),
+			output: Type.String({ description: "Page after filter" }),
+			next_offset: Type.Integer({
+				minimum: 0,
+				description: "Byte position following this page, including filtered lines",
+			}),
 			truncated: Type.Boolean({ description: "More output remains unread, or `latest` skipped some" }),
 			unread_bytes: Type.Number({
 				description: "Unread log bytes; fully drained when 0 and state is not running",
 			}),
 		}),
-		// Not read-only: each call moves the task's read position.
+		// Calls without an offset move the shared cursor.
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const registry = bind(ctx);
 			const task = registry.tasks.get(params.id);
 			if (task === undefined) throw new Error(`Unknown task id: ${params.id}. bash_tasks lists this session's tasks.`);
 			refresh(registry, task);
-			const read = readOutput(task, params);
+			const read = await readToolOutput(task, params, signal);
 			if (task.marker) refresh(registry, task);
 			return { structuredContent: read.data, content: [{ type: "text", text: read.text }], details: undefined };
 		},

@@ -584,3 +584,68 @@
   (= (> overflow 0) (> running 4)))))
 (check-sat)
 (pop)
+
+; Snapshot with a shared cursor, including its marker-reconciliation bit.
+; A shared reader starts after its predecessor has resolved. An independent
+; reader uses only its request and the snapshot size, even if a marker just
+; became visible. Selection includes all skipped and filtered bytes.
+(push)
+(declare-const size Int)
+(declare-const cut Int)
+(declare-const cursor Int)
+(declare-const prior Bool)
+(declare-const marked Bool)
+(declare-const offset Int)
+(declare-const positional Bool)
+(declare-const success Bool)
+(declare-const skipped Int)
+(declare-const consumed Int)
+(assert (and (<= 0 cut size) (>= cursor 0) (>= offset 0) (>= skipped 0) (>= consumed 0)))
+(define-fun limit () Int (ite (and marked prior) cut size))
+(define-fun start () Int
+ (ite positional (ite (> offset size) size offset) (ite (> cursor limit) limit cursor)))
+(define-fun next () Int (+ start skipped consumed))
+(assert (<= next size))
+(define-fun commit () Bool (and success (not positional)))
+(define-fun after () Int (ite commit next cursor))
+(define-fun reconcile () Bool (ite commit (not marked) prior))
+(echo "Only a successful shared page commits its byte position and marker state")
+(check-sat)
+(assert (not (and
+  (<= 0 start next size)
+  (=> (and positional (<= offset size)) (= (- next offset) (+ skipped consumed)))
+  (=> (and positional (>= offset size)) (and (= next size) (= skipped 0) (= consumed 0)))
+  (=> (or positional (not success)) (and (= after cursor) (= reconcile prior)))
+  (=> commit (and (= (- after start) (+ skipped consumed)) (= reconcile (not marked))))
+  (=> (and commit (not (and prior marked)) (<= cursor size)) (>= after cursor))
+  (=> (and commit marked prior (>= cursor cut)) (= after (+ cut skipped consumed))))))
+(check-sat)
+(pop)
+
+; One foreground step has a fixed physical snapshot edge. Before marker
+; discovery, overlap is the longest possible marker and also bounds the
+; suffix which may have to wait until the next slice. A continued drain
+; therefore strictly advances, with room to find every crossing marker.
+(push)
+(declare-const left Int)
+(declare-const overlap Int)
+(declare-const held Int)
+(declare-const marker Int)
+(declare-const length Int)
+(assert (and (>= left 0) (<= 1 overlap 64) (<= 0 held overlap)
+             (>= marker 0) (<= 1 length overlap)))
+(define-fun budget () Int 131072)
+(define-fun take () Int (ite (> left budget) budget left))
+(define-fun scan () Int (ite (> left (+ budget overlap)) (+ budget overlap) left))
+(define-fun delivered () Int (- take held))
+(assert (<= held take))
+(echo "A continued foreground drain advances with bounded output and sufficient marker lookahead")
+(check-sat)
+(assert (not (and
+  (<= 0 delivered budget)
+  (<= take scan (+ budget overlap))
+  (=> (> left budget) (and (> delivered 0) (< (- left delivered) left)))
+  (=> (and (< marker take) (<= (+ marker length) left)) (<= (+ marker length) scan))
+  (= left (+ delivered held (- left take))))))
+(check-sat)
+(pop)

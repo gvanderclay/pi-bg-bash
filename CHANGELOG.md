@@ -8,6 +8,14 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `bash_output` accepts a non-consuming byte `offset` and returns
+  `next_offset` for every page. Updated “carries the read as data” and
+  “reports a capped page as truncated” in `output.test.ts` for the new field.
+- Browse the whole log in `/bg`. Use `/` to search, `n` for older matches
+  and End to follow live output. The picker and viewer open over widgets
+  so controls stay visible. Updated “enter shows the end of a task's output”
+  in `kill.test.ts` for the overlay options.
+
 - `PI_BG_BASH_WIDGET=1` shows up to four live task previews and an
   overflow count below the editor. `PI_BG_BASH_HINT=0` hides the shortcut
   reminder independently. Thanks to @sdougbrown for proposing the hint
@@ -25,6 +33,14 @@ follows [Semantic Versioning](https://semver.org/).
   tool” in `background.test.ts` for this deferred tool.
 
 ### Changed
+
+- Regex filters run off the main thread with a 250 ms match budget.
+  A failed or cancelled filter leaves the shared read position unchanged.
+  “plain and gzip give identical bytes, tails, filtered pages and cursors
+  with an interior marker” in `pagination.test.ts` now awaits the worker.
+- Foreground log reads yield between 128 KiB slices, including during
+  promotion and the final drain after cancellation. If an exit marker
+  finishes between slices, the reader keeps the first byte of child output.
 
 - `bash_tasks` and `/bg` show all running and the ten most recently finished
   jobs. `hidden_count` reports the rest. `all: true` lists every task and

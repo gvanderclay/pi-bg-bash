@@ -43,14 +43,19 @@ real time in [contract.test.ts](../test/contract.test.ts).
 | A nonempty read inflates exactly the intersecting gzip members. | Floor the first byte's block and round the exclusive end up. The proof bounds both ends, handles the short final member and limits a page of at most 64 KiB to two members per contiguous physical range. The writer's quotient and remainder preserve length over arbitrary chunking. The gzip tests check physical reads, empty files, standard gzip decoding, a legacy archive, failure and reload. |
 | A decoded cut maps to the original bytes. | UTF-8 replacement decoding cannot decrease the length of a prefix in UTF-16 units when a byte is appended. An incomplete suffix counts as one unit until completed or replaced. For a cut between characters the binary search preserves the last admissible boundary and strictly shrinks its interval. The byte-cap proof bounds the trim at a valid UTF-8 boundary. [Pagination tests](../test/pagination.test.ts) compare decoded pages with the producer's actual bytes. |
 | Output pages account for every unread byte. | In one snapshot, skipped bytes plus consumed bytes plus remaining bytes equal the initial unread span. A consumed LF counts even when the display omits it. Filtering happens after selection. This telescopes over appended data. A running partial line may make no progress. The [output tests](../test/output.test.ts) cover this exception and the oversized-line rule. |
-| A newly recognized marker cannot swallow later output. | A reader that reached part of the marker resumes at the cut exactly once. A reader still before the marker stays where it was. [Framing tests](../test/framing.test.ts) split the marker at every byte and check reads before and after compression. [Foreground tests](../test/foreground.test.ts) cover promotion at the ambiguous LF. |
+| A shared read can recover from a split marker. | A reader that reached part of the marker resumes at the cut exactly once. A reader still before the marker stays where it was. [Framing tests](../test/framing.test.ts) split the marker at every byte and check reads before and after compression. [Foreground tests](../test/foreground.test.ts) cover promotion at the ambiguous LF. |
+| Only a successful shared read commits the cursor. | The queue orders reads of one cursor, including its marker state. An explicit offset addresses the current snapshot. [Position tests](../test/position.test.ts) interleave reads, cancellations and compression. [Contract tests](../test/contract.test.ts) interrupt a slow worker and check that the same page is still available. |
+| Each foreground step has a bounded slice and makes progress when more remains. | A step takes at most 128 KiB, scans ahead by one marker and may hold a possible prefix at the live edge. Even the largest such prefix is under 64 bytes. [Burst tests](../test/bursts.test.ts) check chunk boundaries, late writes, promotion, cancellation and split UTF-8. |
+| Browsing a log leaves all consumer positions unchanged. | The viewer uses the same page selection as explicit offsets. Backward search yields after each page and checks the neighbour for a match across an oversized line. [Viewer tests](../test/viewer.test.ts) compare page walks with full line arrays, including indexed gzip, and exercise resize, follow and cancellation. |
 
 An emitted LF event describes its snapshot. For example, `abc` followed by a
 lone LF is indistinguishable from the first four bytes of `abc` followed by
 an exit marker. Immediate delivery can report an end offset of 4, then the
 completed marker makes the next visible byte offset 3. The reader corrects
-its cursor. Already-delivered payloads stay immutable. Consumers order events
-by sequence number. The log is assumed append-only apart from these known
+its shared cursor. Already-delivered payloads stay immutable. Consumers order events
+by sequence number. An explicit byte offset has no history, so it addresses
+the current snapshot even when a newline has since disappeared. The log is
+assumed append-only apart from these known
 cuts. An externally truncated log can invalidate a cursor.
 
 ## Task and delivery rules

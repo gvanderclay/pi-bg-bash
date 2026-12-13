@@ -6,6 +6,7 @@
 import { isUtf8 } from "node:buffer";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } from "@earendil-works/pi-coding-agent";
 
+import { type Filtered, filterLines } from "./filter.ts";
 import { openView, type View } from "./logview.ts";
 import { type StateData, stateData, stateText } from "./notify.ts";
 import type { Task } from "./registry.ts";
@@ -13,7 +14,8 @@ import { sanitize } from "./sanitize.ts";
 
 const NEWLINE = 0x0a;
 
-export type OutputOptions = { latest?: boolean; filter?: string };
+type ReadOptions = { latest?: boolean; offset?: number };
+export type OutputOptions = ReadOptions & { filter?: string };
 
 /**
  * The raw byte offset of a cut between decoded characters. Invalid bytes
@@ -42,68 +44,133 @@ function wholeCharacters(bytes: Buffer): Buffer {
 	return bytes.subarray(0, bytes.length - tail.length + length);
 }
 
-/** Keep the lines of `text` that match `filter`; reports how many were kept of how many. */
-function applyFilter(text: string, filter: RegExp | undefined): { text: string; note?: string } {
-	if (filter === undefined || text === "") return { text };
-	const all = text.split("\n");
-	const kept = all.filter((line) => filter.test(line));
-	return { text: kept.join("\n"), note: `[filter: ${kept.length} of ${all.length} lines matched]` };
-}
+type Snapshot = {
+	body: string;
+	note?: string;
+	next: number;
+	unread: number;
+	beforeMarker: boolean;
+	status: string;
+	state: StateData;
+};
+type Output = {
+	text: string;
+	data: StateData & { task_id: string; output: string; truncated: boolean; unread_bytes: number; next_offset: number };
+};
 
-/**
- * One `bash_output` call: the text for the model and the same read as data, with
- * `task.readPosition` already advanced. `truncated` means the page left unread output
- * behind (more remains, or `latest` skipped some); `unread_bytes` counts raw log bytes.
- */
-export function readOutput(
-	task: Task,
-	options: OutputOptions,
-): { text: string; data: StateData & { task_id: string; output: string; truncated: boolean; unread_bytes: number } } {
-	let filter: RegExp | undefined;
-	try {
-		filter = options.filter === undefined ? undefined : new RegExp(options.filter);
-	} catch {
-		throw new Error(`filter is not a valid regular expression: ${options.filter}`);
-	}
+function snapshot(task: Task, { latest, offset }: ReadOptions): Snapshot {
+	if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
+		throw new Error("offset must be a nonnegative safe integer in bytes.");
 	const view = openView(task);
-	let body = "";
-	let note: string | undefined;
-	let unread = 0;
-	const code = view.marker?.code;
 	try {
 		const end = view.size;
 		const finished = view.marker !== undefined || task.state !== "running";
-		// A previous read may have consumed the LF starting a then-incomplete marker.
-		// Reconcile once, without rewinding later reads of a child's output.
+		// Only the shared cursor carries history across a split exit marker.
+		// An explicit offset always addresses the current marker-free snapshot.
 		const limit = task.readBeforeMarker ? (view.markerOffset ?? end) : end;
-		const position = Math.min(task.readPosition, limit);
-		const page = options.latest ? newest(view, position, end, finished) : oldest(view, position, end, finished);
-		// Positions count raw log bytes; the agent reads, and `filter` matches, the stripped text.
-		body = sanitize(page.text);
-		note = page.note;
-		task.readPosition = page.next;
-		task.readBeforeMarker = view.marker === undefined;
-		unread = end - page.next;
+		const position = offset === undefined ? Math.min(task.readPosition, limit) : Math.min(offset, end);
+		const page = selectPage(view, position, end, finished, latest);
+		return {
+			body: page.text,
+			note: page.note,
+			next: page.next,
+			unread: end - page.next,
+			beforeMarker: view.marker === undefined,
+			status: stateText(task, view.marker?.code),
+			state: stateData(task, view.marker?.code),
+		};
 	} finally {
 		view.close();
 	}
-	const filtered = applyFilter(body, filter);
-	const parts = [`Task ${task.id}: ${stateText(task, code)}.`];
+}
+
+/** Nothing advances until selection, sanitization and any filtering succeeded. */
+function complete(task: Task, page: Snapshot, positional: boolean, filtered: Filtered = { text: page.body }): Output {
+	const parts = [`Task ${task.id}: ${page.status}.`];
 	parts.push(filtered.text === "" ? (filtered.note ? "(no lines matched)" : "(no new output)") : filtered.text);
-	for (const extra of [filtered.note, note]) if (extra) parts.push(extra);
+	if (filtered.note) parts.push(filtered.note);
+	if (page.note) parts.push(page.note);
+	if (positional)
+		parts.push(`[Next offset: ${page.next} bytes. Pass it as offset to continue. Shared cursor unchanged.]`);
+	else {
+		task.readPosition = page.next;
+		task.readBeforeMarker = page.beforeMarker;
+	}
 	return {
 		text: parts.join("\n"),
 		data: {
 			task_id: task.id,
-			...stateData(task, code),
+			...page.state,
 			output: filtered.text,
-			truncated: note !== undefined,
-			unread_bytes: unread,
+			truncated: page.note !== undefined,
+			unread_bytes: page.unread,
+			next_offset: page.next,
 		},
 	};
 }
 
-type Page = { text: string; next: number; note?: string };
+/** Synchronous unfiltered reads for internal callers. */
+export function readOutput(task: Task, options: ReadOptions): Output {
+	return complete(task, snapshot(task, options), options.offset !== undefined);
+}
+
+async function performRead(task: Task, options: OutputOptions, signal?: AbortSignal): Promise<Output> {
+	signal?.throwIfAborted();
+	if (options.filter === undefined) return readOutput(task, options);
+	const page = snapshot(task, options);
+	const filtered = await filterLines(page.body, options.filter, signal);
+	signal?.throwIfAborted();
+	return complete(task, page, options.offset !== undefined, filtered);
+}
+
+/** Only calls advancing the same cursor need to queue behind a pending filter.
+ * An explicit offset can be read immediately, even while that filter runs. */
+export async function readToolOutput(task: Task, options: OutputOptions, signal?: AbortSignal): Promise<Output> {
+	signal?.throwIfAborted();
+	if (options.offset !== undefined || (!task.cursorQueue && options.filter === undefined))
+		return performRead(task, options, signal);
+	const previous = task.cursorQueue;
+	// Allow cancellation while queued, without letting the next read skip
+	// over any still-active predecessor. run() rechecks before selecting.
+	const result = Promise.withResolvers<Output>();
+	const abort = (): void => result.reject(signal?.reason);
+	const run = async (): Promise<void> => {
+		signal?.removeEventListener("abort", abort);
+		try {
+			result.resolve(await performRead(task, options, signal));
+		} catch (error) {
+			result.reject(error);
+		} finally {
+			if (task.cursorQueue === pending) task.cursorQueue = undefined;
+		}
+	};
+	if (previous) signal?.addEventListener("abort", abort, { once: true });
+	const pending = previous ? previous.then(run) : run();
+	task.cursorQueue = pending;
+	return result.promise;
+}
+
+type Page = { start: number; text: string; next: number; lf: boolean; note?: string };
+export type LogPage = Page & { size: number };
+
+/** Both the tool and /bg select a bounded page in marker-free byte coordinates. */
+function selectPage(view: View, position: number, end: number, finished: boolean, latest = false): Page {
+	const page = latest ? newest(view, position, end, finished) : oldest(view, position, end, finished);
+	return { ...page, text: sanitize(page.text) };
+}
+
+/** A viewer can also see a partial last line. With no offset, page backwards
+ * from the exclusive upper bound. A forward page starts exactly at offset. */
+export function logPage(task: Task, offset?: number, before?: number): LogPage {
+	const view = openView(task);
+	try {
+		const end = Math.min(view.size, before ?? view.size);
+		const start = Math.min(offset ?? 0, end);
+		return { ...selectPage(view, start, end, true, offset === undefined), size: view.size };
+	} finally {
+		view.close();
+	}
+}
 
 /**
  * Whole lines from the start of `buffer`, at most `DEFAULT_MAX_LINES` of them and
@@ -157,7 +224,9 @@ function oldest(view: View, position: number, end: number, finished: boolean): P
 	const next = position + taken.used;
 	const more = taken.used < buffer.length || windowCut;
 	return {
+		start: position,
 		text: taken.text,
+		lf: taken.used > 0 && buffer[taken.used - 1] === NEWLINE,
 		next,
 		note: more ? `[More remaining: ${end - next} bytes unread. Call bash_output again to continue.]` : undefined,
 	};
@@ -173,7 +242,7 @@ function newest(view: View, position: number, end: number, finished: boolean): P
 	if (!finished) {
 		const complete = buffer.lastIndexOf(NEWLINE) + 1;
 		if (buffer.length - complete > DEFAULT_MAX_BYTES + 1) buffer = wholeCharacters(buffer);
-		else if (complete === 0) return { text: "", next: position };
+		else if (complete === 0) return { start: position, text: "", next: position, lf: false };
 		else if (complete < buffer.length) {
 			// A partial line can push complete lines out of the first window.
 			const next = start + complete;
@@ -191,7 +260,9 @@ function newest(view: View, position: number, end: number, finished: boolean): P
 	const content = capped.truncated ? capped.content : text.slice(0, length);
 	const skipped = start - position + rawOffset(buffer, text, length - content.length);
 	return {
+		start: position + skipped,
 		text: content,
+		lf: buffer.at(-1) === NEWLINE,
 		next: start + buffer.length,
 		note: skipped > 0 ? `[Skipped ${skipped} bytes of earlier unread output.]` : undefined,
 	};
