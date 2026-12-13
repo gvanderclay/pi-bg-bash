@@ -71,6 +71,8 @@ export type View = {
 	/** Size of the log without the marker. */
 	size: number;
 	marker: Marker | undefined;
+	/** Exit marker position in the view, accounting for an earlier limit marker. */
+	markerOffset: number | undefined;
 	/** Whether a marker was removed at this virtual offset. */
 	cutAt(offset: number): boolean;
 	/** Bytes `[start, end)` of the view. */
@@ -134,7 +136,8 @@ function viewFor(
 	close: () => void,
 ): View {
 	const segments: { virtual: number; physical: number; length: number }[] = [];
-	const cuts: number[] = [];
+	let limitOffset: number | undefined;
+	let markerOffset: number | undefined;
 	let physical = 0;
 	let virtual = 0;
 	for (const cut of cutRegions(task)) {
@@ -143,14 +146,16 @@ function viewFor(
 			segments.push({ virtual, physical, length });
 			virtual += length;
 		}
-		cuts.push(virtual);
+		if (cut === task.marker) markerOffset = virtual;
+		else limitOffset = virtual;
 		physical = Math.max(physical, cut.end);
 	}
 	if (physicalSize > physical) segments.push({ virtual, physical, length: physicalSize - physical });
 	return {
 		size: virtual + Math.max(physicalSize - physical, 0),
 		marker: task.marker,
-		cutAt: (offset) => cuts.includes(offset),
+		markerOffset,
+		cutAt: (offset) => offset === markerOffset || offset === limitOffset,
 		read(start, end) {
 			const parts: Buffer[] = [];
 			for (const segment of segments) {

@@ -29,6 +29,7 @@ export type Watch = {
 	line: Buffer;
 	dropping: boolean;
 	ambiguousLf: boolean;
+	markerSeen?: boolean;
 	seq: number;
 	lastSentSeq: number;
 	pending: OutputLine[];
@@ -162,6 +163,19 @@ function emitLine(task: Task, watch: Watch, end: number, partial: boolean): void
 	watch.lineStart = end;
 }
 
+/** A split marker can leave its prefix in the partial line. The marker's LF
+ * already emitted the preceding line, so restart exactly at the cut. */
+function reconcileMarker(watch: Watch, offset: number | undefined): void {
+	if (offset === undefined || watch.markerSeen) return;
+	watch.markerSeen = true;
+	if (watch.cursor <= offset) return;
+	watch.cursor = offset;
+	watch.lineStart = offset;
+	watch.line = Buffer.alloc(0);
+	watch.dropping = false;
+	watch.ambiguousLf = false;
+}
+
 /** Return bytes charged to this scan, or undefined while a trailing LF is still ambiguous. */
 function resolveLf(task: Task, watch: Watch, view: View): number | undefined {
 	if (!watch.ambiguousLf) return 0;
@@ -202,6 +216,7 @@ export function scanWatch(task: Task, budget = WATCH_READ_BYTES, final = false):
 	if (watch?.state !== "active" || task.logPath.endsWith(".gz")) return 0;
 	const view = openView(task);
 	try {
+		reconcileMarker(watch, view.markerOffset);
 		if (view.size < watch.cursor) {
 			watch.skippedBytes += watch.cursor - view.size + watch.line.length;
 			watch.line = Buffer.alloc(0);

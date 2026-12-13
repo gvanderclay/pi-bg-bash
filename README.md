@@ -301,6 +301,8 @@ running or finished.
   page. The position moves only past what was returned, so calls never overlap.
 - A running task's half-written last line waits for its newline. A line too
   long for the read window can be returned in parts at character boundaries.
+  If a newline read earlier turns out to be the start of a split exit marker,
+  the next read resumes at that cut, preserving any later child output.
 - `latest: true` returns the newest *unread* output (`truncateTail` limits; the
   window never starts before the read position) and moves the position to the
   end of the returned page, reporting the exact number of earlier unread bytes
@@ -366,6 +368,10 @@ the subscription cannot launch, adopt or kill processes, or read arbitrary paths
 - A complete LF-terminated line is emitted even if the producer then goes silent.
   Split UTF-8 and ANSI sequences within that line are retained until framing.
   Invalid UTF-8 becomes replacement characters without changing byte offsets.
+  If only the first LF of an exit marker has arrived, a line already sent
+  describes that snapshot. When the full marker arrives, the next event
+  starts at the corrected offset and keeps the child's first byte. Use
+  `seq` to order records across this boundary.
 - Output messages label the command output as data, not instructions. Each
   JSON-string-framed record includes `task_id`, `seq`, `from_byte`, `to_byte`,
   `text` and `partial`. Byte offsets use the marker-removed raw log. Repeated

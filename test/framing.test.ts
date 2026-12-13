@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import * as fc from "fast-check";
+import { gzipLog } from "../src/logs.ts";
+import { readOutput } from "../src/output.ts";
 import {
 	type OutputLine,
 	scanWatch,
@@ -150,5 +152,76 @@ it("accounts for every accepted or dropped line and stays within both queue and 
 			)
 			.afterEach(resetScenario),
 		{ seed: 41005, numRuns: 36 },
+	);
+});
+
+it("reconciles an exit marker split at any byte before later output, once per reader", async () => {
+	const { task: sample } = await fixture();
+	const marker = (nonce: string) => `\n__PI_BG_EXIT__:${nonce}:137\n`;
+	const length = marker(sample.nonce).length;
+	resetScenario();
+	for (let split = 1; split < length; split++) {
+		const { task, proc } = await fixture();
+		const watch = startWatch(task);
+		assert.ok(watch);
+		const exit = marker(task.nonce);
+		const latest = split % 2 === 0;
+		const read = () => readOutput(task, { latest }).data.output;
+		proc.write(`before${exit.slice(0, split)}`);
+		assert.equal(read(), "before");
+		scanWatch(task);
+		assert.deepEqual(
+			watch.pending.map((record) => record.text),
+			["before"],
+		);
+		const late = split % 3 === 0 ? "🌱" : "x".repeat(length + 1);
+		proc.write(`${exit.slice(split)}${late}\n`);
+		if (latest) scanWatch(task);
+		assert.equal(read(), late, `split at byte ${split}`);
+		assert.equal(task.readPosition, Buffer.byteLength(`before${late}\n`));
+		scanWatch(task);
+		assert.deepEqual(
+			watch.pending.map((record) => record.text),
+			["before", late],
+		);
+		assert.equal(watch.pending[1].from_byte, Buffer.byteLength("before"));
+		assert.equal(watch.cursor, task.readPosition);
+		proc.write("last\n");
+		assert.equal(read(), "last");
+		scanWatch(task);
+		assert.deepEqual(
+			watch.pending.map((record) => record.text),
+			["before", late, "last"],
+		);
+		assert.equal(read(), "");
+		resetScenario();
+	}
+});
+
+it("reconciles the cursor across gzip and preserves ordinary marker-like lines", async () => {
+	await fc.assert(
+		fc
+			.asyncProperty(fc.boolean(), fc.boolean(), fc.nat(255), async (real, latest, code) => {
+				const { task, proc } = await fixture();
+				const prefix = `__PI_BG_EXIT__:${task.nonce.slice(0, 7)}`;
+				proc.write(`a\n${prefix}`);
+				assert.equal(readOutput(task, { latest }).data.output, "a");
+				if (real) proc.write(`${task.nonce.slice(7)}:${code}\n`);
+				else {
+					proc.write("mismatch\n");
+					proc.exit(code);
+				}
+				proc.write("child\n");
+				proc.die();
+				const position = task.readPosition;
+				await gzipLog(task);
+				assert.equal(task.readPosition, position, "compression leaves the cursor alone");
+				const result = readOutput(task, { latest });
+				assert.equal(result.data.output, real ? "child" : `${prefix}mismatch\nchild`);
+				assert.equal(result.data.exit_code, code);
+				assert.equal(readOutput(task, {}).data.output, "");
+			})
+			.afterEach(resetScenario),
+		{ seed: 40101, numRuns: 18 },
 	);
 });

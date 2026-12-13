@@ -260,6 +260,7 @@ function operations(ctx: ExtensionContext, run: Run) {
 						pump(true);
 						// The call shows the output up to here; `bash_output` goes on after it.
 						task.readPosition = position;
+						task.readBeforeMarker = task.marker === undefined;
 						run.elapsedMs = Date.now() - startedAt;
 						// With `waitFor`, an explicit `timeout` becomes the task's deadline, as for `background: true`.
 						if (run.waitFor !== undefined && timeout !== undefined) task.deadline = startedAt + timeout * 1000;

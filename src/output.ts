@@ -73,12 +73,16 @@ export function readOutput(
 	try {
 		const end = view.size;
 		const finished = view.marker !== undefined || task.state !== "running";
-		const position = Math.min(task.readPosition, end);
+		// A previous read may have consumed the LF starting a then-incomplete marker.
+		// Reconcile once, without rewinding later reads of a child's output.
+		const limit = task.readBeforeMarker ? (view.markerOffset ?? end) : end;
+		const position = Math.min(task.readPosition, limit);
 		const page = options.latest ? newest(view, position, end, finished) : oldest(view, position, end, finished);
 		// Positions count raw log bytes; the agent reads, and `filter` matches, the stripped text.
 		body = sanitize(page.text);
 		note = page.note;
 		task.readPosition = page.next;
+		task.readBeforeMarker = view.marker === undefined;
 		unread = end - page.next;
 	} finally {
 		view.close();
