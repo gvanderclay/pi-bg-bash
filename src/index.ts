@@ -2,8 +2,8 @@
 //
 // A background call starts the command detached, logs it under
 // `$XDG_STATE_HOME/pi-bg/<session-id>/`, and returns a task id at once. When
-// the command exits the agent gets one completion message, which starts a turn
-// if the agent is idle. The footer shows `bg: N` while N tasks run. A call
+// commands exit together, one completion report starts a turn if the agent
+// is idle. The footer shows `bg: N` while N tasks run. A call
 // without `background` is Pi's own `bash` over the same wrapper (`foreground.ts`),
 // and stays foreground unless waitFor matches or the user presses the shortcut.
 import { createBashToolDefinition, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -345,7 +345,9 @@ export default function (pi: ExtensionAPI): void {
 		ensurePoller(registry);
 	});
 	pi.on("before_agent_start", (event, ctx) => {
-		resumeOutput(bind(ctx), event.messageType, event.messageType === "custom" ? event.message.customType : undefined);
+		const registry = bind(ctx);
+		resumeOutput(registry, event.messageType, event.messageType === "custom" ? event.message.customType : undefined);
+		ensurePoller(registry);
 	});
 	pi.on("model_select", (event) => declareUnlessReachable(pi, DEFERRED_TOOLS, event.model));
 	pi.on("session_start", (_event, ctx) => {

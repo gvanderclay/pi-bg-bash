@@ -1,5 +1,5 @@
 // Log housekeeping: the size limit that stops a runaway task, gzipping a
-// finished log once the agent has been told, and removing old logs at session
+// finished log independently of delivery, and removing old logs at session
 // start. The size check runs on its own fast timer in the registry (about four
 // times a second) and again in the 2 s poller, so it records the kill reason
 // and sends the completion message through the same path as a deadline kill.
@@ -8,10 +8,11 @@ import { join } from "node:path";
 
 import { debugError } from "./debug.ts";
 import { writeGzip } from "./gzip.ts";
+import { groupAlive } from "./kill.ts";
 import { OWNER_FILE, ownerPid, stateRoot } from "./launch.ts";
 import { locateMarker } from "./logview.ts";
 import { processPort } from "./port.ts";
-import type { Task } from "./registry.ts";
+import type { Registry, Task } from "./registry.ts";
 
 const MIB = 1024 * 1024;
 const DAY = 24 * 60 * 60 * 1000;
@@ -50,6 +51,37 @@ export function appendLimitMarker(task: Task): void {
 	const before = statSync(task.logPath).size;
 	appendFileSync(task.logPath, line);
 	task.limitMarker = { start: before, end: before + Buffer.byteLength(line) };
+}
+
+/** A large batch must not open two file descriptors per task at once. */
+const ACTIVE_ARCHIVES = 4;
+export type ArchiveQueue = { running: number; pending: Task[] };
+
+function compressNext(queue: ArchiveQueue): void {
+	if (queue.running >= ACTIVE_ARCHIVES) return;
+	const task = queue.pending.shift();
+	if (!task) return;
+	queue.running++;
+	void gzipLog(task)
+		.catch((error) => debugError("gzip", error, { task: task.id }))
+		.finally(() => {
+			queue.running--;
+			compressNext(queue);
+		});
+}
+
+/** Once per task. A surviving group can still append, so leave its log plain. */
+export function archive(registry: Registry, task: Task): void {
+	if (task.archiving) return;
+	try {
+		if (groupAlive(task.group)) return;
+		task.archiving = true;
+		registry.archives ??= { running: 0, pending: [] };
+		registry.archives.pending.push(task);
+		compressNext(registry.archives);
+	} catch (error) {
+		debugError("archive", error, { task: task.id });
+	}
 }
 
 /**

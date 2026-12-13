@@ -22,7 +22,13 @@ function graceMs(): number {
 export type GroupKill = "gone" | "stopped" | "stuck";
 
 /** A group belongs to a single launch. Once empty it stays empty, even if its PID is reused. */
-export type ProcessGroup = { readonly pid: number; empty: boolean; stopping?: Promise<GroupKill> };
+export type ProcessGroup = {
+	readonly pid: number;
+	empty: boolean;
+	exited?: boolean;
+	taskId?: string;
+	stopping?: Promise<GroupKill>;
+};
 
 type Mode = "normal" | "immediate" | "leftovers";
 

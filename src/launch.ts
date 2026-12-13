@@ -152,6 +152,8 @@ export function configuredCommand(
 }
 
 export type LaunchOptions = {
+	/** A hint to reconcile the marker. The wrapper can exit before task adoption. */
+	onExit?: () => void;
 	command: string;
 	cwd: string;
 	logPath: string;
@@ -198,6 +200,7 @@ export async function launch(options: LaunchOptions): Promise<number> {
 				stdio: ["ignore", fd, fd],
 			},
 		);
+		if (options.onExit) child.once("exit", options.onExit);
 		await new Promise<void>((resolve, reject) => {
 			child.once("spawn", resolve);
 			child.once("error", reject);

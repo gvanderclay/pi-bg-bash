@@ -14,6 +14,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 
+import { discardCompletions } from "../src/completion.ts";
 import register from "../src/index.ts";
 import type { LaunchOptions } from "../src/launch.ts";
 import { type ProcessPort, processPort, realPort, setProcessPort } from "../src/port.ts";
@@ -344,7 +345,9 @@ export type FakeProc = {
 	/** Append output to the log. */
 	write(data: string | Buffer): void;
 	/** The command exits: the wrapper appends the marker with this task's nonce. `child` leaves a group member behind. */
-	exit(code: number, options?: { child?: boolean }): void;
+	exit(code: number, options?: { child?: boolean; event?: boolean }): void;
+	/** Emit a real wrapper's exit hint. Most tests deliberately exercise the fallback poller. */
+	wrapperExit(): void;
 	/** The whole group vanishes with no marker (`kill -9`, a crash). */
 	die(): void;
 	/** A background child of the command is running in the group. */
@@ -412,7 +415,9 @@ export function fakeProcesses(): FakeProcesses {
 					appendFileSync(options.logPath, `\n__PI_BG_EXIT__:${options.nonce}:${code}\n`);
 					leader = false;
 					child = child || opts.child === true;
+					if (opts.event) options.onExit?.();
 				},
+				wrapperExit: () => options.onExit?.(),
 				die() {
 					leader = false;
 					child = false;
@@ -525,6 +530,7 @@ export function resetRegistry(): void {
 }
 
 function clearRegistry(registry: Registry): void {
+	discardCompletions(registry);
 	if (registry.poller !== undefined) clearInterval(registry.poller);
 	registry.poller = undefined;
 	if (registry.limitTimer !== undefined) clearInterval(registry.limitTimer);

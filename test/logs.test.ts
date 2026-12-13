@@ -393,26 +393,26 @@ describe("the log limit marker", () => {
 		const id = await start(s, "runaway");
 		const crossed = Date.now();
 		procs.of(id).write("x".repeat(4096));
-		await clock.until(() => s.sent.length > 0);
+		await clock.until(() => !procs.of(id).groupAlive());
 		assert.ok(Date.now() - crossed <= 500, `limit kill took ${Date.now() - crossed} ms`);
+		await clock.until(() => s.sent.length > 0, 500);
 		assert.match(s.sent[0].message.content, /finished: killed \(log limit passed\)/);
 	});
 });
 
 describe("gzip timing", () => {
-	it("does not gzip until the completion message has really been sent", async () => {
+	it("compresses a settled log even if its notification needs to be retried", async () => {
 		const s = session();
 		s.faults.failSend = true;
 		const id = await start(s, "job");
 		procs.of(id).write("done\n");
 		procs.of(id).exit(0);
 		await clock.until(() => s.faults.sendAttempts >= 1);
-		await clock.tick(5); // ample time for a gzip that should not have started
-		assert.equal(existsSync(plainPath(s, id)), true);
-		assert.equal(existsSync(gzPath(s, id)), false);
+		await clock.until(() => gzipped(s, id));
+		assert.equal(s.sent.length, 0);
 		s.faults.failSend = false;
 		await clock.until(() => s.sent.length > 0);
-		await clock.until(() => gzipped(s, id));
+		assert.match(s.sent[0].message.content, /Last output:\ndone$/);
 		assert.equal(existsSync(plainPath(s, id)), false);
 	});
 

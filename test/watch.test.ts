@@ -49,6 +49,7 @@ describe("native output subscription", () => {
 		procs.of(other).exit(0);
 		s.faults.failSend = false;
 		await clock.tick();
+		await clock.tickMs(250);
 		assert.equal(outputs(s).length, 0);
 		assert.equal(s.sent.at(-1)!.message.customType, "pi-bg-bash");
 		assert.match(s.sent.at(-1)!.message.content, /1 event lines/);
@@ -126,6 +127,7 @@ describe("native output subscription", () => {
 		await observe(s);
 		procs.of(id).exit(0);
 		await clock.tick();
+		await clock.tickMs(250);
 		assert.equal(outputs(s).length, 2);
 		assert.equal(s.sent.filter((m) => m.message.customType === "pi-bg-bash").length, 1);
 	});
@@ -210,6 +212,7 @@ describe("native output subscription", () => {
 		assert.equal(outputs(s).length, 2);
 		procs.of(id).exit(0);
 		await clock.tick();
+		await clock.tickMs(250);
 		assert.equal(s.sent.at(-1)!.message.customType, "pi-bg-bash");
 		assert.match(s.sent.at(-1)!.message.content, /were not delivered/);
 	});
@@ -249,6 +252,7 @@ describe("native output subscription", () => {
 		assert.equal(outputs(s).length, 1);
 		procs.of(id).exit(0);
 		await clock.tick();
+		await clock.tickMs(250);
 		assert.equal(s.sent.at(-1)!.message.customType, "pi-bg-bash");
 	});
 

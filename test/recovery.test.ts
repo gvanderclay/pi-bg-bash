@@ -141,16 +141,23 @@ describe("cleared custom-steer recovery", () => {
 		assert.equal(outputState(getRegistry()).paused, true);
 	});
 
-	it("does not broaden unheld completion retries", async () => {
+	it("retries a cleared ordinary completion until observed", async () => {
 		const s = session();
 		const id = await start(s, "producer");
 		procs.of(id).exit(0);
 		await clock.tick();
-		assert.equal(getRegistry().tasks.get(id)!.completion, undefined);
+		await clock.tickMs(250);
+		const first = s.sent.shift()!;
+		await end(s);
+		await settle(s);
+		await clock.tickMs(250);
+		assert.deepEqual(s.sent, [first]);
+		await observe(s);
 		await end(s);
 		await settle(s);
 		await clock.tick(3);
-		assert.equal(s.sent.length, 1, "unheld queue acceptance retains its existing behavior");
+		assert.equal(s.sent.length, 1);
+		assert.equal(getRegistry().tasks.get(id)!.completion, undefined);
 	});
 
 	it("an output retry that keeps throwing cannot block held completion recovery", async () => {
