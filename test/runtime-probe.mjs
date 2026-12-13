@@ -1,7 +1,8 @@
-// Actual Pi 1.4, deterministic in-process responses only. No credentials/network.
-// Usage: node test/runtime-probe.mjs /absolute/pi-1.4/node_modules
+// Exercise the installed Pi with deterministic in-process responses and no network.
+// node test/runtime-probe.mjs [path to an alternate Pi 1.4 node_modules]
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,14 +13,17 @@ import { endSession, getRegistry } from "../src/registry.ts";
 import { processPort, setProcessPort } from "../src/port.ts";
 import { outputState, pumpOutput } from "../src/watch-events.ts";
 
-assert.ok(process.argv[2], "pass the explicit installed Pi1.4 node_modules path");
-const modules = resolve(process.argv[2]);
+// Follow pnpm's symlink so pi-ai resolves alongside pi-coding-agent.
+const modules = process.argv[2]
+  ? resolve(process.argv[2])
+  : resolve(realpathSync(new URL("../node_modules/@earendil-works/pi-coding-agent", import.meta.url)), "../..");
 const core = join(modules, "@earendil-works/pi-coding-agent");
-assert.equal(JSON.parse(readFileSync(join(core, "package.json"), "utf8")).version, "1.4.0");
+const version = JSON.parse(readFileSync(join(core, "package.json"), "utf8")).version;
+const project = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+assert.ok(version === project.devDependencies["@earendil-works/pi-coding-agent"] || version === "1.4.0", version);
 const sdk = await import(pathToFileURL(join(core, "dist/index.js")));
 const { createAssistantMessageEventStream } = await import(pathToFileURL(join(modules, "@earendil-works/pi-ai/dist/utils/event-stream.js")));
-const tmp = resolve(".scratch/tmp");
-mkdirSync(tmp, { recursive: true });
+
 const usage = { input:0, output:0, cacheRead:0, cacheWrite:0, totalTokens:0, cost:{input:0, output:0, cacheRead:0, cacheWrite:0, total:0} };
 const model = { id:"deterministic-probe", name:"deterministic-probe", api:"openai-completions", provider:"fixture", baseUrl:"http://127.0.0.1:1/never", reasoning:false, input:["text"], cost:{input:0, output:0, cacheRead:0, cacheWrite:0}, contextWindow:100000, maxTokens:100 };
 const toolCall = (name, id, args) => ({ type:"toolCall", name, id, arguments:args });
@@ -29,7 +33,7 @@ async function until(predicate, label, ms=5000) {
   throw new Error("deadline: "+label);
 }
 async function fixture(extra=()=>{}, plan=()=>[]) {
-  const directory = mkdtempSync(join(tmp,"bg-runtime-"));
+  const directory = mkdtempSync(join(tmpdir(), "bg-runtime-"));
   const previousState = process.env.XDG_STATE_HOME;
   process.env.XDG_STATE_HOME = join(directory,"state");
   const runtime = await sdk.ModelRuntime.create({
@@ -64,7 +68,7 @@ async function fixture(extra=()=>{}, plan=()=>[]) {
   }};
 }
 
-test("actual Pi1.4 codemode.only declares native watch and excludes it from callable tools; observer does not transform context",async()=>{
+test("Pi " + version + " codemode.only declares native watch and excludes it from callable tools; observer does not transform context",async()=>{
   let callable;
   const f=await fixture(pi=>{
     pi.registerTool({name:"probe_native",label:"probe",description:"fixture",exposure:"model-only",parameters:{type:"object",properties:{}},
@@ -82,7 +86,7 @@ test("actual Pi1.4 codemode.only declares native watch and excludes it from call
 });
 
 for(const boundary of ["agent_before_settle","agent_settled"]) {
-  test("actual Pi1.4 triggerTurn steering at "+boundary+" starts a new request",async()=>{
+  test("Pi " + version + " triggerTurn steering at "+boundary+" starts a new request",async()=>{
     let sent=false;
     const f=await fixture(pi=>{
       pi.on(boundary,()=>{if(sent)return;sent=true;pi.sendMessage({customType:"fixture-wake",content:"settle-window wake",display:false},{deliverAs:"steer",triggerTurn:true});});
@@ -98,7 +102,7 @@ for(const boundary of ["agent_before_settle","agent_settled"]) {
   });
 }
 
-test("actual Pi1.4 nested bash deny hook prevents both process and atomic hold",async()=>{
+test("Pi " + version + " nested bash deny hook prevents both process and atomic hold",async()=>{
   let denied=0;
   const f=await fixture(pi=>{
     pi.on("tool_call",event=>{if(event.toolName==="bash"){denied++;return{block:true,reason:"fixture deny original bash command"};}});
@@ -113,7 +117,7 @@ test("actual Pi1.4 nested bash deny hook prevents both process and atomic hold",
   }finally{await f.close();}
 });
 
-test("actual Pi1.4 codemode nested successful kill releases atomic hold after normal observed run",async()=>{
+test("Pi " + version + " codemode nested successful kill releases atomic hold after normal observed run",async()=>{
   let hostId;
   const f=await fixture(pi=>{
     pi.on("session_start",(_event,ctx)=>{hostId=ctx.sessionManager.getSessionId();globalThis[HOLDS_KEY]={version:1,hosts:new Map([[hostId,new Map([["fixture","runtime"]])]]),holds:new Map()};});
@@ -136,7 +140,7 @@ test("actual Pi1.4 codemode nested successful kill releases atomic hold after no
 });
 
 for (const failAfterKill of [false,true]) {
-test("actual Pi1.4 codemode stuck kill does not release a hold"+(failAfterKill?" after codemode throw":"" )+" (scripted process port, real time)",async()=>{
+test("Pi " + version + " codemode stuck kill does not release a hold"+(failAfterKill?" after codemode throw":"" )+" (scripted process port, real time)",async()=>{
   const real=processPort();
   const f=await fixture(pi=>{
     pi.on("session_start",(_event,ctx)=>{const id=ctx.sessionManager.getSessionId();globalThis[HOLDS_KEY]={version:1,hosts:new Map([[id,new Map([["fixture","runtime"]])]]),holds:new Map()};});

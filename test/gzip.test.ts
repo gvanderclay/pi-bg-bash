@@ -38,6 +38,7 @@ it("makes standard concatenated gzip even for empty, exact-block and partial fin
 		assert.deepEqual(gunzipSync(encoded), raw);
 		const index = task.gzipIndex!;
 		assert.equal(index.size, size);
+		assert.equal(index.blockBytes, block);
 		assert.equal(index.offsets.length, 1 + Math.max(1, Math.ceil(size / block)));
 		assert.equal(index.offsets[0], 0);
 		assert.equal(index.offsets.at(-1), encoded.length);
@@ -151,4 +152,36 @@ it("a page does not inflate unrelated blocks and a failed read never moves the c
 	truncateSync(task.logPath, encoded.length - 1);
 	assert.throws(() => readOutput(task, { latest: true }), /changed size/);
 	assert.equal(task.readPosition, 0);
+});
+
+it("maps virtual cut positions and ranges exactly for any two marker locations", async () => {
+	const bytes = fc.uint8Array({ maxLength: 64 });
+	await fc.assert(
+		fc.asyncProperty(bytes, bytes, bytes, fc.boolean(), fc.nat(200), fc.nat(200), async (a, b, c, exitFirst, x, y) => {
+			const { proc, task } = await fixture();
+			proc.write(Buffer.from(a));
+			if (exitFirst) proc.exit(5);
+			else appendLimitMarker(task);
+			proc.write(Buffer.from(b));
+			if (exitFirst) appendLimitMarker(task);
+			else proc.exit(5);
+			proc.write(Buffer.from(c));
+			const expected = Buffer.concat([a, b, c]);
+			const start = Math.min(x, y, expected.length);
+			const end = Math.min(Math.max(x, y), expected.length);
+			for (const archive of [false, true]) {
+				if (archive) await gzipLog(task);
+				const view = openView(task);
+				try {
+					assert.equal(view.size, expected.length);
+					assert.equal(view.markerOffset, exitFirst ? a.length : a.length + b.length);
+					assert.deepEqual(view.read(start, end), expected.subarray(start, end));
+					for (let i = 0; i <= view.size; i++) assert.equal(view.cutAt(i), i === a.length || i === a.length + b.length);
+				} finally {
+					view.close();
+				}
+			}
+		}),
+		{ seed: 66002, numRuns: 48 },
+	);
 });
