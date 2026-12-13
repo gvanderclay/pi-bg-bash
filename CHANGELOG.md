@@ -14,6 +14,9 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- When the exit marker arrives in pieces, `bash_output` keeps the first byte
+  a child writes after it and `bash_watch` discards any buffered marker
+  fragment before reading the child's next line.
 - The completion tail keeps replacement characters for invalid bytes at the
   beginning of a log. Command previews now count 200 Unicode code points
   without splitting a surrogate pair.

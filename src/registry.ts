@@ -77,6 +77,8 @@ export type Task = {
 	killing?: Promise<StopResult>;
 	/** Where `bash_output` will next read; the completion tail never moves it. */
 	readPosition: number;
+	/** The last output page preceded discovery of the exit marker. */
+	readBeforeMarker?: boolean;
 	notified: boolean;
 	/** Consecutive polls that failed to read the log for a reason other than it being missing. */
 	readFailures: number;

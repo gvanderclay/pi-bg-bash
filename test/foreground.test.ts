@@ -325,6 +325,18 @@ describe("a foreground bash call deliberately moved by the user", () => {
 		assert.deepEqual(s.statuses.at(-1), { key: "bg", text: "bg: 1" });
 	});
 
+	it("a shortcut between the marker LF and its body preserves later child output", async () => {
+		const s = session();
+		const call = s.toolCall("bash", { command: "job" });
+		const proc = await launched();
+		proc.write("before\n");
+		const result = await manuallyPromote(s, call);
+		const { task_id: id } = result.structuredContent as { task_id: string };
+		proc.write(`__PI_BG_EXIT__:${proc.nonce}:13\nchild\n`);
+		const next = await s.toolCall("bash_output", { id });
+		assert.equal((next.structuredContent as { output: string }).output, "child");
+	});
+
 	it("survives an abort of the turn after the promotion", async () => {
 		const s = session();
 		const turn = new AbortController();
