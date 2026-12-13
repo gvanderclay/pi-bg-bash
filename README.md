@@ -42,8 +42,8 @@ server in the background and tell me when it is up". It calls `bash` with
 `background: true` and gets back a task id such as `bg-1`. The footer shows
 `bg: 1` while the task runs, and the model can read its output with
 `bash_output` while it works on something else. When the command exits, the
-agent receives one message with the exit state and the last lines of output,
-which starts a turn if it was idle.
+agent receives the exit state and recent output. Jobs that finish together
+share one report and one wake, with output tails for failures.
 
 Run `/bg` to see every task: enter shows a task's output, and `x` kills it
 after you confirm. Press
@@ -140,8 +140,10 @@ The rest of this README describes the behaviour in detail.
   OS has reused can keep a dead owner's directory out of reach for one session
   start, but the next start re-checks and removes it once the pid is gone. Ids restart
   at `bg-1` per session, so a resumed session skips any id whose `.log` or
-  `.log.gz` already exists. Once a task's completion message has been sent, the
-  log is streamed through `node:zlib` to `<id>.log.gz` (0600) and the plain file
+  `.log.gz` already exists. Once a completion window closes, settled logs
+  with empty groups can compress even if delivery fails or pauses. Up to four
+  compress at a time per session. Agent-stopped jobs keep their plain logs.
+  Each eligible log streams through `node:zlib` to `<id>.log.gz` (0600) and the plain file
   is deleted. The archive is a standard gzip file made of independent 64 KiB
   blocks. The task keeps their compressed offsets in memory across `/reload`
   so `bash_output` and `/bg` can read a page or tail without inflating the
@@ -162,9 +164,9 @@ The rest of this README describes the behaviour in detail.
   stops the new group, removes its unused log and refunds a provisional
   hold. Once the task has detached it survives cancellation of that turn.
 - Each live session owns its task registry, foreground calls, footer,
-  notification queues, one 2 s poller and a 250 ms stat-only log-limit check. A task ends when its
-  marker appears, or when its pid is gone
-  with no marker (exit unknown). A log that is missing also means exit unknown.
+  notification queues, one 2 s poller and a 250 ms stat-only log-limit check.
+  A task ends when its marker appears, or when its PID is gone with no
+  marker (exit unknown). A log that is missing also means exit unknown.
   Any other read error is retried on later ticks; once the pid is dead and five
   reads in a row have failed, the exit is unknown too. A single failure never
   hides a real exit. One task's failure, a stale footer context or a throwing
@@ -172,22 +174,25 @@ The rest of this README describes the behaviour in detail.
   retried on a later tick. A task is registered only after its spawn resolves.
   Reading, listing and killing reconcile the same state before reporting it.
   The first terminal observation freezes the outcome and runtime.
-- **Completion message:** one `pi.sendMessage` custom message per task,
-  `deliverAs: "steer"`, `triggerTurn: true`, with the id, the command (on
-  one line, newlines shown as ` ⏎ `, cut to 200 Unicode code points), exit state
-  (`exited (code N)`, `killed (timed out)`, `killed (killed by user)`,
-  `killed (log limit passed)`, or `exit unknown`, the same wording as
-  `bash_tasks`), runtime and the last 20 lines of output, capped at 4 KiB.
-  Invalid UTF-8 in the tail appears as replacement characters, including at
-  the beginning of the log.
-  When the cap cut the output, its label says so and names `bash_output <id>`,
-  which reads the whole log since the completion message never moves the read
-  position. A busy agent gets the message when its current turn ends, before
-  its next model request; one that ends while the agent writes its final
-  answer still arrives after it. A
-  `followUp` would be held until the agent stopped, so every task that ended
-  during a run would arrive after its final answer, one turn each, and a
-  delegate's reply would become its answer to the last of them.
+- The wrapper's exit event prompts an immediate check of the log and
+  process group. The 2 s poller reconciles lost events and transient read
+  failures. Runtime stops at settlement, before any notification delay.
+- Ordinary exits share a fixed 250 ms window starting at the first observed
+  exit in the session. A held task gets its own immediate message.
+  A single result names the ID, command, outcome and runtime, with the last
+  20 lines of output capped at 4 KiB. A label identifies any cut. Invalid
+  UTF-8 appears as replacement characters.
+- A batch lists each ID, outcome, runtime and command. Successful jobs
+  keep one line plus any watch losses. Failed, killed and unknown outcomes
+  include up to 10 lines or 2 KiB of recent output per job. Commands show
+  newlines as `⏎` and stop after 200 Unicode code points. No notification
+  moves the `bash_output` cursor.
+- Each report part fits in 32 KiB, including the encoded task identities.
+  Pi appends preceding parts with `triggerTurn: false`. Only the last part
+  asks for a turn, using `deliverAs: "steer"` and `triggerTurn: true`.
+  A busy agent receives it at a tool gap or turn boundary. An idle agent
+  starts one turn for the report. This requires a live session. A print
+  or JSON invocation can exit before a background task finishes.
 - **Footer:** `ctx.ui.setStatus("bg", "bg: N")` while N tasks run.
   `/reload` restores the count immediately. It clears when the last task ends.
 - A call without `background` is a foreground call; see below.
@@ -222,7 +227,7 @@ output kept.
 
 - **Deliberate promotion:** an explicit `waitFor` match or the user's
   `ctrl+shift+b` turns the live command into a task. The same wrapper is registered
-  (id, footer `bg: N`, `bash_tasks`, one completion message, runtime counted from
+  (id, footer `bg: N`, `bash_tasks`, a completion report, runtime counted from
   the start). `exec` then ends as if the command had exited 0, so Pi's bash closes
   its output and returns; the extension keeps that text and structured output
   (its `exit_code` dropped, `task_id` added), prefixed with the reason and elapsed
@@ -395,10 +400,11 @@ the subscription cannot launch, adopt or kill processes, or read arbitrary paths
   Delivery is bounded, not lossless. Recheck current external state after a gap;
   do not infer that an omitted event succeeded. No output notification moves
   `bash_output`'s read position.
-- An aborted or failed agent run pauses unsolicited output wakes and recovery of
-  lost held-completion messages. A new user run, or a run started by another
-  extension's message, resumes them. Initial completion delivery and unheld
-  completion behavior are unchanged.
+- An aborted or failed run pauses unsolicited output and completion delivery.
+  A user run or a message from another extension resumes it. A task keeps
+  its own token across reloads, failed sends and batch retries. A cleared
+  steer can retry only its unseen results. Earlier parts already appended
+  to the transcript stay there.
 - If Escape, abort or an RPC queue clear discards a queued output batch, the same
   batch/token is re-armed after the run settles. A held task's unseen completion
   is likewise retained and retried with its original bounded payload/token; retries
@@ -417,7 +423,7 @@ the subscription cannot launch, adopt or kill processes, or read arbitrary paths
   the watch makes one bounded final scan and closes. Final unterminated text is
   classified as partial; buffered event records not already sent are discarded.
   The completion message for a watched task reports undelivered lines and gaps
-  and points to `bash_output`. Compression then works as before.
+  and points to `bash_output`.
 
 `bash_watch` has Pi exposure `model-only`: the model calls it directly, even with
 `codemode.mode: "only"`; scripts cannot call `tools.bash_watch`. Its structured

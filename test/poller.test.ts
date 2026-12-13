@@ -112,6 +112,8 @@ describe("the poller survives faults", () => {
 			assert.equal(s.sent.length, 0);
 			assert.equal(getRegistry().tasks.get(id)?.state, "running");
 			await clock.tick(1);
+			assert.equal(s.registry.tasks.get(id)?.state, "exit-unknown");
+			await clock.tickMs(250);
 		});
 		assert.equal(s.sent.length, 1);
 		assert.match(s.sent[0].message.content, /finished: exit unknown/);

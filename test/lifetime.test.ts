@@ -104,7 +104,8 @@ for (const reason of ["quit", "new", "resume", "fork"] as const) {
 			const clean = await start(s, "true");
 			procs.of(leaves).exit(0, { child: true });
 			procs.of(clean).exit(0);
-			await clock.until(() => s.sent.length === 2);
+			await clock.until(() => s.sent.length === 1);
+			assert.match(s.sent[0].message.content, /bg-1 .*server &[\s\S]*bg-2 .*true/);
 			const [left, empty] = [procs.of(leaves), procs.of(clean)];
 			await clock.settle(s.shutdown(reason));
 			assert.equal(left.signals[0], "SIGTERM");

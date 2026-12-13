@@ -8,6 +8,21 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Ordinary exits within 250 ms share a report and a single wake. The
+  wrapper now prompts immediate settlement, with polling as a fallback.
+  Held tasks still report individually. A cleared steer can recover
+  unseen ordinary results. Cancellation and provider errors pause delivery
+  until an intentional run. Updated the command-preview test in
+  `background.test.ts`, the finished-group shutdown cases in
+  `lifetime.test.ts` and “does not broaden unheld completion retries”
+  in `recovery.test.ts` for batching and observation.
+- Compression can proceed during delivery failures, with four archives
+  active per session at most. Updated “does not gzip until the completion
+  message has really been sent” in `logs.test.ts`. The 500 ms runaway
+  test now times the stop separately from the report. The user-kill
+  timing test in `kill.test.ts`, fifth-failed-read test in `poller.test.ts`
+  and watch completion checks in `watch.test.ts` allow the new window.
+
 - `bash_output` and `/bg` now decompress only the parts of a finished log
   needed for a page or tail. Logs remain ordinary `.log.gz` files. The
   in-memory index survives `/reload`.

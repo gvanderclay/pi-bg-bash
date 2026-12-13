@@ -52,11 +52,11 @@ describe("bash with background: true", () => {
 		const long = await start(s, `echo ${"x".repeat(300)}`);
 		procs.of(multi).exit(0);
 		procs.of(long).exit(0);
-		await clock.until(() => s.sent.length > 1);
-		const contents = s.sent.map((m) => m.message.content);
-		assert.ok(contents.some((c) => c.includes("\nCommand: echo a ⏎ echo b\n")));
+		await clock.until(() => s.sent.length === 1);
+		const contents = s.sent[0].message.content;
+		assert.ok(contents.includes("| echo a ⏎ echo b\n"));
 		const cut = `echo ${"x".repeat(300)}`.slice(0, 200);
-		assert.ok(contents.some((c) => c.includes(`\nCommand: ${cut}…\n`)));
+		assert.ok(contents.endsWith(`| ${cut}…`));
 	});
 
 	it("reports a non-zero exit with its code and says when there was no output", async () => {

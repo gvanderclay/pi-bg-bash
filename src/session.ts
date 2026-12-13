@@ -1,8 +1,10 @@
 // Pi reloads extension modules without a module cache. Only the table of live
 // sessions is shared. All callbacks keep the registry they were bound to.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { CompletionWindow } from "./completion.ts";
 import type { ForegroundRun } from "./foreground.ts";
 import type { ProcessGroup } from "./kill.ts";
+import type { ArchiveQueue } from "./logs.ts";
 import type { Task } from "./registry.ts";
 import type { OutputState } from "./watch-events.ts";
 
@@ -26,6 +28,10 @@ export type Registry = {
 	/** Foreground calls in flight. Here, not in `foreground.ts`, so a reloaded copy of it sees them. */
 	foreground: Set<ForegroundRun>;
 	output?: OutputState;
+	completions?: CompletionWindow;
+	archives?: ArchiveQueue;
+	/** The reloaded implementation reconciles exits from wrappers launched before reload. */
+	onExit?: (task: Task) => void;
 };
 
 /** A /reload from the PID-only registry must keep its recorded empty groups retired. */

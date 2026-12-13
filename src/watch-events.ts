@@ -2,9 +2,9 @@
 // never parsed from command output. Terminal candidates commit only at normal run end.
 import { randomBytes } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { retryCompletions } from "./completion.ts";
 import { debugError } from "./debug.ts";
 import { completeHold } from "./holds.ts";
-import { sendCompletion } from "./notify.ts";
 import type { Registry, Task } from "./registry.ts";
 import {
 	closeWatch,
@@ -59,7 +59,7 @@ export function pumpOutput(registry: Registry): void {
 	try {
 		deliverOutput(registry);
 	} finally {
-		retryHeldCompletions(registry);
+		retryCompletions(registry);
 	}
 }
 
@@ -129,11 +129,16 @@ function sendBatch(registry: Registry, pi: ExtensionAPI, batch: Batch): void {
 	if (watch !== undefined) watch.lastSentSeq = batch.lastSeq;
 }
 
-function messageToken(message: Message): string | undefined {
-	if (message.role !== "custom" || (message.customType !== OUTPUT_MESSAGE_TYPE && message.customType !== "pi-bg-bash"))
-		return undefined;
-	const details = message.details as { token?: unknown } | undefined;
-	return typeof details?.token === "string" ? details.token : undefined;
+function messageTokens(messages: readonly Message[]): Set<string> {
+	const tokens = new Set<string>();
+	for (const message of messages) {
+		if (message.role !== "custom" || ![OUTPUT_MESSAGE_TYPE, "pi-bg-bash"].includes(message.customType ?? "")) continue;
+		const details = message.details as { token?: unknown; tasks?: { token?: unknown }[] } | undefined;
+		if (typeof details?.token === "string") tokens.add(details.token);
+		if (!Array.isArray(details?.tasks)) continue;
+		for (const item of details.tasks) if (typeof item?.token === "string") tokens.add(item.token);
+	}
+	return tokens;
 }
 
 function sawKill(task: Task, results: Set<string | undefined>): boolean {
@@ -145,7 +150,7 @@ function sawKill(task: Task, results: Set<string | undefined>): boolean {
 /** Observation only: the actual request is never transformed. */
 export function observeOutput(registry: Registry, messages: readonly Message[]): void {
 	const state = outputState(registry);
-	const tokens = new Set(messages.map(messageToken).filter((token) => token !== undefined));
+	const tokens = messageTokens(messages);
 	const results = new Set(messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId));
 	if (state.outstanding !== undefined && tokens.has(state.outstanding.token)) state.outstanding = undefined;
 	for (const task of registry.tasks.values()) {
@@ -166,7 +171,7 @@ export function finishOutputRun(registry: Registry, messages: readonly Message[]
 	state.rearmOutputToken = state.outstanding?.sent ? state.outstanding.token : undefined;
 	for (const task of registry.tasks.values()) {
 		if (task.completion !== undefined)
-			task.completion.rearm = task.notified && task.completion.sent && !task.terminalSeen;
+			task.completion.rearm = task.notified && task.completion.sent && !task.completion.appended && !task.terminalSeen;
 	}
 	if (!failed && last !== undefined) commitCandidates(registry, state);
 	state.candidates.clear();
@@ -204,19 +209,7 @@ export function settleOutput(registry: Registry, aborted = false): void {
 			debugError("watch-recovery", error);
 		}
 	}
-	retryHeldCompletions(registry);
-}
-
-function retryHeldCompletions(registry: Registry): void {
-	if (outputState(registry).paused || registry.pi === undefined) return;
-	for (const task of registry.tasks.values()) {
-		if (!task.notified || task.terminalSeen || task.completion?.sent !== false) continue;
-		try {
-			sendCompletion(registry.pi, task);
-		} catch (error) {
-			debugError("completion-recovery", error, { task: task.id });
-		}
-	}
+	retryCompletions(registry);
 }
 
 export function resumeOutput(registry: Registry, messageType: string, customType?: string): void {
@@ -259,6 +252,7 @@ export function stopOutput(registry: Registry, task: Task): void {
 }
 
 export function outputPending(registry: Registry): boolean {
+	if (registry.output?.paused) return false;
 	return (
 		outputState(registry).outstanding?.sent === false ||
 		[...registry.tasks.values()].some((task) => task.notified && !task.terminalSeen && task.completion?.sent === false)

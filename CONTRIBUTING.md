@@ -66,6 +66,14 @@ uses deterministic replies without network access or provider credentials.
 Pass an alternate `node_modules` directory to test another Pi version.
 The probe loads both the SDK and the extension against that installation.
 
+## Completion benchmark
+
+Run `node scripts/benchmark-completions.mjs` for three trials each with
+eight mixed outcomes and 32 large failure tails. It measures first observed
+exit to model request, checks the normalized request context and counts
+actual requests in a local Pi session. The benchmark accepts the same
+alternate installation path as the runtime probe.
+
 ## Log benchmark
 
 Run `node scripts/benchmark-logs.mjs` to compare successive `bash_output`

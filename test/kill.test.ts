@@ -414,6 +414,7 @@ describe("/bg", () => {
 		await clock.advance(2500); // a poll runs during the kill and must skip the task
 		assert.equal(s.sent.length, 0);
 		await clock.settle(command);
+		await clock.tickMs(250);
 		assert.equal(s.sent.length, 1);
 		assert.match(s.sent[0].message.content, /finished: killed \(killed by user\), ran 3\.2s\./);
 		assert.doesNotMatch(s.sent[0].message.content, /exit unknown/);

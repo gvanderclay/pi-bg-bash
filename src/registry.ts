@@ -1,14 +1,14 @@
 // Registry operations always target one session, including timer callbacks.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { type Delivery, discardCompletions, queueCompletion } from "./completion.ts";
 import { debug, debugError, exitFields, taskFields } from "./debug.ts";
 import type { GzipIndex } from "./gzip.ts";
 import { removeHold } from "./holds.ts";
 import { groupAlive, killGroup, type ProcessGroup } from "./kill.ts";
 import type { LaunchOptions } from "./launch.ts";
-import { appendLimitMarker, gzipLog, overLogLimit } from "./logs.ts";
+import { appendLimitMarker, archive, overLogLimit } from "./logs.ts";
 import { locateMarker, type Marker } from "./logview.ts";
-import { sendCompletion } from "./notify.ts";
 import { processPort } from "./port.ts";
 import { getRegistry, type Registry, registerGroup, sessions } from "./session.ts";
 import type { Watch } from "./watch.ts";
@@ -41,8 +41,9 @@ export type Task = {
 	terminalObserved: boolean;
 	/** Included in any request, even one later aborted; distinct from committed observation. */
 	terminalSeen?: boolean;
-	/** Held-only, bounded immutable completion payload for a lost custom-steer retry. */
-	completion?: { content: string; sent: boolean; rearm?: boolean };
+	/** Per-task delivery survives batching and reload until request observation. */
+	completion?: Delivery;
+	archiving?: boolean;
 	holdId?: string;
 	killCallId?: string;
 	/** Prior successful top-level results can arrive out of order while the hold is pending. */
@@ -93,8 +94,19 @@ export async function launchGroup(registry: Registry, options: LaunchOptions): P
 	const gate = new Promise<void>((resolve) => (open = resolve));
 	registry.launching.add(gate);
 	try {
-		const pid = await processPort().launch(options);
-		return registerGroup(registry, pid);
+		let group: ProcessGroup | undefined;
+		let exited = false;
+		const onExit = () => {
+			exited = true;
+			if (!group) return;
+			group.exited = true;
+			const task = group.taskId && registry.tasks.get(group.taskId);
+			if (task && task.group === group) registry.onExit?.(task);
+		};
+		const pid = await processPort().launch({ ...options, onExit });
+		group = registerGroup(registry, pid);
+		group.exited = exited;
+		return group;
 	} finally {
 		registry.launching.delete(gate);
 		open();
@@ -114,6 +126,8 @@ export function forgetGroup({ groups }: Registry, group: ProcessGroup): void {
  */
 export async function endSession(registry: Registry): Promise<void> {
 	registry.ending = true;
+	registry.onExit = undefined;
+	discardCompletions(registry);
 	stopTimers(registry);
 	while (registry.launching.size > 0) await Promise.all(registry.launching);
 	stopTimers(registry); // adoption of a pending launch can have restarted them
@@ -147,10 +161,23 @@ export function attach(pi: ExtensionAPI, ctx: ExtensionContext): Registry {
 	registry.ctx = ctx;
 	if (registry.pi !== pi) {
 		registry.pi = pi;
+		registry.onExit = (task) => wrapperExited(registry, task);
 		stopTimers(registry);
 		ensurePoller(registry);
 	}
 	return registry;
+}
+
+/** Exit events only prompt reconciliation. The marker remains authoritative.
+ * Explicit stops own their outcome, even if the wrapper exits during grace. */
+function wrapperExited(registry: Registry, task: Task): void {
+	if (registry.ending || task.killing) return;
+	try {
+		refresh(registry, task);
+		if (task.notified && task.reason !== "killed by agent") archive(registry, task);
+	} catch (error) {
+		debugError("wrapper-exit", error, taskFields(task));
+	}
 }
 
 export function runningCount(registry: Registry): number {
@@ -175,9 +202,11 @@ export { makeTask, type Reservation, release, reserve, startTask } from "./task.
 /** Register a running task: it shows in the footer and the list, and the poller reports its end. */
 export function adopt(registry: Registry, task: Task): Task {
 	registry.tasks.set(task.id, task);
+	task.group.taskId = task.id;
 	debug("task-start", { ...taskFields(task), cwd: task.cwd, deadline: task.deadline });
 	updateFooter(registry);
 	ensurePoller(registry);
+	if (task.group.exited) wrapperExited(registry, task);
 	return task;
 }
 
@@ -215,16 +244,17 @@ function checkLogLimits(registry: Registry): void {
 
 /** A task the poller still has work for: running, or ended and not yet reported. */
 function hasPending(registry: Registry): boolean {
-	for (const task of registry.tasks.values()) if (task.state === "running" || !task.notified) return true;
+	for (const task of registry.tasks.values())
+		if (task.state === "running" || (!task.notified && !registry.output?.paused)) return true;
 	return outputPending(registry);
 }
 
-/** Settle a running task if its marker appeared or its pid is gone. Updates the footer; never reports. */
+/** Settle a running task if its marker appeared or its pid is gone. Every observer uses the same settlement path. */
 export function refresh(registry: Registry, task: Task): void {
 	if (task.state !== "running" || task.killing !== undefined) return;
 	// Liveness first: the wrapper writes the marker before it exits, so a
 	// dead pid with no marker after this read really is an unknown exit.
-	const alive = !task.group.empty && processPort().pidAlive(task.pid);
+	const alive = !task.group.exited && !task.group.empty && processPort().pidAlive(task.pid);
 	let marker: Marker | undefined;
 	let unreadable = false;
 	try {
@@ -261,6 +291,9 @@ function settleTask(registry: Registry, task: Task, marker?: Marker, reason?: Ki
 		task.state = "exit-unknown";
 	}
 	updateFooter(registry);
+	if (registry.ending) return;
+	finalizeOutput(registry, task);
+	queueCompletion(registry, task);
 }
 
 /** All task views reconcile a snapshot before displaying it. */
@@ -291,7 +324,7 @@ function pollTask(registry: Registry, task: Task): void {
 		}
 		return;
 	}
-	notifyOnce(registry, task);
+	queueCompletion(registry, task);
 }
 
 /**
@@ -310,12 +343,16 @@ export async function killTask(
 	options: { notify: boolean },
 ): Promise<StopResult | "finished" | "cleared" | "leftover-stuck"> {
 	debug("kill-request", { ...taskFields(task), reason, notify: options.notify, joined: task.killing !== undefined });
-	refresh(registry, task);
 	const suppress = !options.notify && !task.notified;
-	if (suppress) task.notified = true;
+	const previous = task.completion;
+	if (suppress) {
+		task.notified = true;
+		task.completion = undefined;
+	}
 	try {
+		refresh(registry, task);
 		if (task.killing !== undefined) return await task.killing;
-		if (task.state === "running") return await stopOnce(registry, task, reason, options.notify);
+		if (task.state === "running") return await stopOnce(registry, task, reason);
 		const how = await killGroup(task.group, "leftovers");
 		debug("kill", { ...exitFields(task), reason, leftovers: how === "gone" ? "none" : how });
 		return how === "gone" ? "finished" : how === "stopped" ? "cleared" : "leftover-stuck";
@@ -323,6 +360,7 @@ export async function killTask(
 		// A failed tool call returned no terminal result. Still deliver a later exit.
 		if (suppress && registry.tasks.get(task.id) === task) {
 			task.notified = false;
+			task.completion = previous;
 			ensurePoller(registry);
 		}
 		throw error;
@@ -332,14 +370,12 @@ export async function killTask(
 /** The fast check and the poller must join the same stop as an explicit kill. */
 function checkLimit(registry: Registry, task: Task): boolean {
 	if (!overLogLimit(task)) return false;
-	stopOnce(registry, task, "log limit passed", true).catch((error) =>
-		debugError("log-limit-kill", error, taskFields(task)),
-	);
+	stopOnce(registry, task, "log limit passed").catch((error) => debugError("log-limit-kill", error, taskFields(task)));
 	return true;
 }
 
-function stopOnce(registry: Registry, task: Task, reason: KillReason, notify: boolean): Promise<StopResult> {
-	task.killing ??= stopGroup(registry, task, reason, notify).finally(() => {
+function stopOnce(registry: Registry, task: Task, reason: KillReason): Promise<StopResult> {
+	task.killing ??= stopGroup(registry, task, reason).finally(() => {
 		task.killing = undefined;
 	});
 	return task.killing;
@@ -361,20 +397,12 @@ function recordLimit(task: Task): Marker | undefined {
 }
 
 /** Only a runaway log skips the grace period. All stops share settlement and notification. */
-async function stopGroup(registry: Registry, task: Task, reason: KillReason, notify: boolean): Promise<StopResult> {
+async function stopGroup(registry: Registry, task: Task, reason: KillReason): Promise<StopResult> {
 	const limited = reason === "log limit passed";
 	const how = await killGroup(task.group, limited ? "immediate" : "normal");
 	const marker = limited ? recordLimit(task) : undefined;
 	settleTask(registry, task, marker, how === "gone" ? undefined : reason);
 	debug("kill", { ...exitFields(task), reason, outcome: how });
-	if (notify) {
-		try {
-			notifyOnce(registry, task);
-		} catch (error) {
-			debugError("notify", error, taskFields(task));
-			// a later tick retries the message
-		}
-	}
 	return how === "stopped" ? "killed" : how;
 }
 
@@ -394,21 +422,4 @@ function poll(registry: Registry): void {
 		debugError("watch-delivery", error);
 	}
 	if (!hasPending(registry)) stopTimers(registry);
-}
-
-/** Report the task's end once: the flag is set before the send, and reset when the send throws so a later tick retries. The log is gzipped only after the message really went out (Q21); a gzip failure leaves the plain log and must not resend the message. */
-function notifyOnce(registry: Registry, task: Task): void {
-	if (task.notified || registry.pi === undefined) return;
-	task.notified = true;
-	try {
-		finalizeOutput(registry, task);
-		sendCompletion(registry.pi, task);
-	} catch (error) {
-		task.notified = false;
-		throw error;
-	}
-	// Gzip only after the message is out (Q21). A group that is still alive (a
-	// `stuck` group, or a child the command left) may still write to the log, so
-	// leave it plain; the 7-day cleanup handles it.
-	if (!groupAlive(task.group)) void gzipLog(task).catch((error) => debugError("gzip", error, taskFields(task)));
 }

@@ -432,7 +432,7 @@
 ; Ordinary terminal delivery. A throwing send has not been accepted.
 ; Agent-requested kills suppress this notification. If a kill throws,
 ; the pre-attempt notification status is restored. Separate recovery of
-; an accepted but unseen held message uses the original token above.
+; an accepted but unseen steer uses the original token.
 (push)
 (declare-const delivered Int)
 (declare-const notified Bool)
@@ -446,7 +446,7 @@
 (define-fun success () Bool (and attempted accepted))
 (define-fun count () Int (+ delivered (ite success 1 0)))
 (define-fun flag () Bool (or notified suppress success))
-(echo "Ordinary completion is accepted at most once and a failed send remains retryable")
+(echo "Initial completion is accepted at most once and a failed send remains retryable")
 (check-sat)
 (assert (not (and
   (<= delivered count 1) (=> (= count 1) flag)
@@ -480,5 +480,50 @@
   (<= 0 start prior) (<= start before)
   (= (- size start) (+ unreadPrefix child))
   (= (resume (+ start used) false) (+ start used)))))
+(check-sat)
+(pop)
+
+; Partition a nonempty report into ordered parts. The sender stops at the
+; first rejection. The accepted prefix can only contain a turn trigger
+; if the whole report was accepted. Each accepted nonfinal part appends
+; outside the steering queue. Its absence from a snapshot cannot rearm it.
+(push)
+(declare-const parts Int)
+(declare-const prefix Int)
+(declare-const i Int)
+(declare-const j Int)
+(declare-const beforeEnd Bool)
+(declare-const seen Bool)
+(declare-const paused Bool)
+(assert (and (> parts 0) (<= 0 prefix parts) (<= 0 i) (< i parts) (<= 0 j) (< j parts)))
+(define-fun wake ((k Int)) Bool (and (< k prefix) (= (+ k 1) parts)))
+(define-fun retry () Bool
+ (and (not paused) (not seen) (or (>= i prefix) (and beforeEnd (wake i)))))
+(echo "A report has one final wake and recovery skips accepted append-only parts")
+(check-sat)
+(assert (not (and
+ (= (wake (- parts 1)) (= prefix parts))
+ (=> (and (wake i) (wake j)) (= i j))
+ (=> (or paused seen (and (< i prefix) (< (+ i 1) parts))) (not retry))
+ (=> (and (< i prefix) retry) (and beforeEnd (wake i)))
+ (=> (and (>= i prefix) (not seen) (not paused)) retry))))
+(check-sat)
+(pop)
+
+; A task arriving before the deadline joins the original window without
+; moving that deadline. The split test reserves envelope bytes in each part.
+(push)
+(declare-const first Int)
+(declare-const later Int)
+(declare-const used Int)
+(declare-const item Int)
+(assert (and (<= 0 first later) (< later (+ first 250))
+             (<= 512 used 32768) (<= 1 item (- 32768 512))))
+(define-fun remaining () Int (- (+ first 250) later))
+(define-fun bytes () Int (+ item (ite (<= (+ used item) 32768) used 512)))
+(echo "Joining a completion window preserves its deadline and each part fits in 32 KiB")
+(check-sat)
+(assert (not (and (<= 1 remaining 250) (= (+ later remaining) (+ first 250))
+                  (<= (+ item 512) bytes 32768))))
 (check-sat)
 (pop)
