@@ -14,6 +14,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `/reload` restores the `bg: N` footer immediately when background tasks
+  are still running.
 - When the exit marker arrives in pieces, `bash_output` keeps the first byte
   a child writes after it and `bash_watch` discards any buffered marker
   fragment before reading the child's next line.

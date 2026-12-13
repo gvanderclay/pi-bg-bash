@@ -17,7 +17,16 @@ import { GRACE_MS } from "./kill.ts";
 import { cleanupOldLogs } from "./logs.ts";
 import { stateData, stateText, taskData, taskLine } from "./notify.ts";
 import { readOutput } from "./output.ts";
-import { attach, endSession, ensurePoller, getRegistry, killTask, setContext, startTask } from "./registry.ts";
+import {
+	attach,
+	endSession,
+	ensurePoller,
+	getRegistry,
+	killTask,
+	setContext,
+	startTask,
+	updateFooter,
+} from "./registry.ts";
 import { withTaskTimer } from "./render.ts";
 import { startWatch, validateContains, WATCH_LIMIT } from "./watch.ts";
 import { finishOutputRun, observeOutput, recordKill, resumeOutput, settleOutput, stopOutput } from "./watch-events.ts";
@@ -325,9 +334,12 @@ export default function (pi: ExtensionAPI): void {
 	pi.on("model_select", (event) => declareUnlessReachable(pi, DEFERRED_TOOLS, event.model));
 	pi.on("session_start", (_event, ctx) => {
 		setContext(ctx);
+		// Pi clears extension statuses on /reload, but the tasks survive.
+		const registry = getRegistry();
+		if (registry.tasks.size > 0) updateFooter(registry);
 		declareUnlessReachable(pi, DEFERRED_TOOLS, ctx.model);
 		rotateDebugLog();
-		cleanupOldLogs(getRegistry().tasks.values());
+		cleanupOldLogs(registry.tasks.values());
 	});
 	// Tasks belong to the session: a reload keeps them (the new load takes them over), every other end kills them.
 	pi.on("session_shutdown", async (event) => {

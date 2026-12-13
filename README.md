@@ -183,6 +183,7 @@ The rest of this README describes the behaviour in detail.
   during a run would arrive after its final answer, one turn each, and a
   delegate's reply would become its answer to the last of them.
 - **Footer:** `ctx.ui.setStatus("bg", "bg: N")` while N tasks run.
+  `/reload` restores the count immediately. It clears when the last task ends.
 - A call without `background` is a foreground call; see below.
 - **Stripped output:** what the agent reads (the foreground result, `bash_output`
   and the completion message's tail) has ANSI escape codes, carriage returns and

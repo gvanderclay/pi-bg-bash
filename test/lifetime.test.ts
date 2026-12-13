@@ -12,6 +12,24 @@ import { clock, procs } from "./behaviour.ts";
 import { keys, session, start, text } from "./harness.ts";
 
 describe("/reload", () => {
+	it("restores the running count on each new footer before the next poll and clears it on the last exit", async () => {
+		let current = session();
+		const first = await start(current, "one");
+		const second = await start(current, "two");
+		for (const [id, restored, afterExit] of [
+			[first, "bg: 2", "bg: 1"],
+			[second, "bg: 1", undefined],
+		] as const) {
+			await current.shutdown("reload");
+			current = session({ id: current.id });
+			await current.sessionStart();
+			assert.deepEqual(current.statuses, [{ key: "bg", text: restored }]);
+			procs.of(id).exit(0);
+			await clock.until(() => current.sent.length > 0);
+			assert.deepEqual(current.statuses.at(-1), { key: "bg", text: afterExit });
+		}
+	});
+
 	it("leaves a running task alive, listed in the new registration, and reports it once through the new one", async () => {
 		const old = session();
 		const id = await start(old, "dev-server");
