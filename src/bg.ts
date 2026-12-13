@@ -12,7 +12,8 @@ import { type Listing, listingText, visibleTasks } from "./visibility.ts";
 
 // The editor shares its height with widgets and the footer. An overlay
 // can use the terminal's dimensions even with a busy task widget below it.
-const overlay = { overlay: true, overlayOptions: { width: "100%" } } as const;
+// Pi centers overlays by default; anchor this one where /bg was typed.
+const overlay = { overlay: true, overlayOptions: { width: "100%", anchor: "bottom-center" } } as const;
 
 async function rpcPick(registry: Registry, ctx: ExtensionCommandContext, result: Listing): Promise<void> {
 	const lines = result.tasks.map(taskLine);

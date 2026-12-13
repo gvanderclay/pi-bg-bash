@@ -635,8 +635,9 @@ durable scheduler, cross-session subscription or automatic forge action.
   Enter shows the task's ID, state, runtime, watch status, deadline, log
   bytes and time since the last log write (including any final marker).
   The command wraps to at most four rows (newlines shown as `⏎`, cut
-  with `…` past four rows). The picker and viewer use overlays so widgets
-  keep their own space when you return to the editor.
+  with `…` past four rows). The picker and viewer use overlays anchored
+  to the bottom of the screen so widgets keep their own space when you
+  return to the editor.
   The viewer opens at the live end, including any partial last line. Use
   arrows, Page Up/Down and Home to browse the entire log. End follows live
   output again. It loads sanitized pages of at most 2,000 lines or 50 KiB
