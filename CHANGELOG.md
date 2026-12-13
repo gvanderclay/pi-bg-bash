@@ -8,6 +8,16 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `PI_BG_BASH_WIDGET=1` shows up to four live task previews and an
+  overflow count below the editor. `PI_BG_BASH_HINT=0` hides the shortcut
+  reminder independently. Thanks to @sdougbrown for proposing the hint
+  setting in [#61](https://github.com/gvanderclay/pi-bg-bash/pull/61).
+- In `/bg`, press `a` to expand history or `/` to filter commands. The
+  viewer shows watch status, deadline and log activity. Updated the
+  enter, long-command and follow/scroll tests in `kill.test.ts` and
+  “/bg task selection, wrapped command rows and view-only reads” in
+  `history.test.ts` for the extra status row.
+
 - `bash_wait` collects any or all of up to 32 jobs with a bounded timeout
   and steering interruption. Successfully collected ordinary results
   suppress pending wakes. Held jobs retain their own completion. Updated
@@ -15,6 +25,12 @@ follows [Semantic Versioning](https://semver.org/).
   tool” in `background.test.ts` for this deferred tool.
 
 ### Changed
+
+- `bash_tasks` and `/bg` show all running and the ten most recently finished
+  jobs. `hidden_count` reports the rest. `all: true` lists every task and
+  hidden IDs stay valid. Updated “lists running and finished tasks”,
+  “returns the killed task and the outcome as data” and “lists running
+  tasks first” in `kill.test.ts` for the new ordering.
 
 - Background and promotion guidance now distinguishes independent work,
   dependent waits and print/JSON sessions. Updated the promotion tests

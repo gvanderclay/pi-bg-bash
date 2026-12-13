@@ -13,6 +13,7 @@ import { processPort } from "./port.ts";
 import { getRegistry, type Registry, registerGroup, sessions } from "./session.ts";
 import type { Watch } from "./watch.ts";
 import { finalizeOutput, outputPending, pumpOutput } from "./watch-events.ts";
+import { scheduleWidget, stopWidget } from "./widget.ts";
 
 export { getRegistry, type Registry } from "./session.ts";
 /** How often the poller looks at running tasks. */
@@ -46,6 +47,8 @@ export type Task = {
 	/** Active waits and unobserved wait results delay ordinary delivery. */
 	waiters?: number;
 	archiving?: boolean;
+	archivedWriteMs?: number;
+	finishOrder?: number;
 	holdId?: string;
 	killCallId?: string;
 	/** Prior successful top-level results can arrive out of order while the hold is pending. */
@@ -128,6 +131,7 @@ export function forgetGroup({ groups }: Registry, group: ProcessGroup): void {
  */
 export async function endSession(registry: Registry): Promise<void> {
 	registry.ending = true;
+	stopWidget(registry);
 	for (const subscriber of registry.subscribers ?? []) subscriber();
 	for (const collection of registry.collections ?? []) collection.finish(false);
 	registry.onExit = undefined;
@@ -194,6 +198,7 @@ export function runningCount(registry: Registry): number {
 export function updateFooter(registry: Registry): void {
 	try {
 		const running = runningCount(registry);
+		if (running) scheduleWidget(registry);
 		registry.ctx?.ui.setStatus("bg", running > 0 ? `bg: ${running}` : undefined);
 	} catch (error) {
 		debugError("footer", error);
@@ -285,6 +290,7 @@ export function refresh(registry: Registry, task: Task): void {
 function settleTask(registry: Registry, task: Task, marker?: Marker, reason?: KillReason): void {
 	if (task.state !== "running") return;
 	task.endedAt = Date.now();
+	task.finishOrder = registry.finishCount = (registry.finishCount ?? 0) + 1;
 	if (marker !== undefined) {
 		task.state = "exited";
 		task.exitCode = marker.code;

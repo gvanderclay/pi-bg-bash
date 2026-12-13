@@ -47,8 +47,10 @@ share one report and one wake, with output tails for failures. When the
 next step needs the results, [wait for the jobs](#waiting-for-tasks)
 inside the same codemode script.
 
-Run `/bg` to see every task: enter shows a task's output, and `x` kills it
-after you confirm. Press
+Run `/bg` to see running and recently finished tasks. Press `a` to show
+older jobs, `/` to filter commands, enter to view output or `x` to stop
+a job after confirmation. Set `PI_BG_BASH_WIDGET=1` for a live preview
+below the editor. Press
 `ctrl+shift+b` while a foreground command runs to move it to the background
 at once instead of waiting.
 
@@ -81,7 +83,8 @@ at once instead of waiting.
   last read stopped, or only the newest output, optionally filtered by a regex.
 - `bash_wait({ ids, mode?, timeout? })` waits for any or all of up to 32
   tasks and returns a snapshot, including partial results on interruption.
-- `bash_tasks()` lists every task of the session with its state and runtime.
+- `bash_tasks()` lists all running tasks and the ten most recently finished
+  jobs. Use `bash_tasks({ all: true })` for the full session history.
 - `bash_kill({ id })` stops a task and everything it started.
 - `bash_tasks`, `bash_wait` and `bash_kill` are deferred. Where `codemode` is active, or
   `tool_search` is active on a model Pi adds tools to in place (so loading one
@@ -91,7 +94,7 @@ at once instead of waiting.
 - In a codemode script these tools resolve to objects (see
   [Structured results](#structured-results)), and these tools carry
   annotation hints for permission extensions.
-- `/bg` lists the tasks; enter shows the selected task's output and `x` kills
+- `/bg` opens the same compact list. Enter shows the selected task's output and `x` kills
   it after a confirmation. The task picker reports Pi as waiting for user input
   to terminals that support program status; the output viewer does not.
 - `ctrl+shift+b` moves the running foreground command to the background. It
@@ -105,6 +108,29 @@ watcher process kills them. Logs live under
 removed after 7 days.
 
 The rest of this README describes the behaviour in detail.
+
+## Live task display
+
+The footer shows the running count. To see the jobs below the editor as
+well, start Pi with `PI_BG_BASH_WIDGET=1`. To hide the shortcut reminder,
+set `PI_BG_BASH_HINT=0`. The settings are independent.
+
+```text
+ Background tasks                                    3 running
+  bg-1    2m 14s  pnpm check
+                  └ 318 tests passed
+  bg-2     1m 2s  gh run watch 1234 --exit-status
+                  └ Build ✓   Test …   Pack ✓
+  bg-3     18.0s  pnpm build
+                  └ Compiling TypeScript
+```
+
+In the terminal UI the widget first appears after one second. It refreshes
+at most once a second, shows up to four running jobs and counts any
+additional ones. Each preview uses the latest nonblank line from a
+sanitized tail of up to five lines or 1 KiB. The display clears on its
+next refresh after the last job stops. It leaves historical chat rows,
+output subscriptions and `bash_output` cursors alone.
 
 ## Background tasks
 
@@ -275,7 +301,8 @@ output kept.
   finish. `ctrl+shift+b` needs a terminal that reports modified keys, through
   the kitty keyboard protocol or `modifyOtherKeys`; inside tmux it needs
   `extended-keys on` as well (`set -g extended-keys on`).
-- **Hint:** 2 s into a foreground command, a widget below the editor shows
+- **Hint** — Unless `PI_BG_BASH_HINT=0`, 2 s into a foreground command
+  a widget below the editor shows
   "(ctrl+shift+b to background)", so fast commands never flash it. The moment
   the command's exit marker is seen the hint timer is cancelled and a shown
   hint is cleared, before the 100 ms late-output grace; it is also cleared when
@@ -394,8 +421,9 @@ still reads the text. A task is described by `task_id`, `state` (`running`,
   skipped some) and `unread_bytes` (raw log bytes not yet read). `state` comes
   from the same settlement as the task list, so a task is done when `state` is not
   `running` and `unread_bytes` is 0.
-- `bash_tasks`: `{ tasks }`, each with the state fields, the full `command`,
-  `started_at_ms`, `ended_at_ms` once ended, and `runtime_ms`.
+- `bash_tasks` returns `{ tasks, hidden_count }`. Each entry contains the
+  state fields, full `command`, `started_at_ms`, `ended_at_ms` once ended,
+  and `runtime_ms`. The count is zero with `all: true`.
 - `bash_wait` returns `{ reason, waited_ms, completed, running }`. The reason
   is `completed`, `timeout` or `message`. Both arrays use the same fields as
   `bash_tasks`. Watched jobs in `completed` include a final `watch_summary`.
@@ -558,7 +586,12 @@ durable scheduler, cross-session subscription or automatic forge action.
   `exited` with its code. Session end reports nothing (the tasks
   are forgotten), and Pi-gone is written by the watcher as `__PI_BG_GONE__:`,
   not as a registry reason.
-- `bash_tasks()`: one line per task, `id | state | runtime | command`. State is
+- `bash_tasks()` lists all running tasks (newest start first), then up
+  to ten finished tasks (newest finish first). For simultaneous finishes,
+  the most recently settled comes first. A final line counts any hidden
+  jobs. `bash_tasks({ all: true })` expands the list. Every ID remains
+  usable for reads, waits and stops. The format is one line per task,
+  `id | state | runtime | command`. State is
   `running`, `exited (code N)`, `killed (reason)` or `exit unknown`. Says "No
   background tasks." when there are none.
 - `bash_kill({ id })`: kills as above, sets `notified` so no completion message
@@ -573,9 +606,14 @@ durable scheduler, cross-session subscription or automatic forge action.
   task keeps `startedAt + timeout` as its deadline. The poller,
   on the first tick after it, runs the group kill and sends the completion
   message saying `timed out`. Without a `timeout` a background task has none.
-- `/bg`: in the terminal UI, a list of every task (same line as `bash_tasks`),
-  running tasks first, then the most recently started.
-  Enter shows the task's id, state and runtime, then its command wrapped to
+- `/bg` opens the same list in the terminal UI. Use `a` to toggle all jobs
+  and `/` to filter the full session by a case-insensitive command substring,
+  including older jobs. Enter applies the filter and Esc clears it while
+  editing. In a filtered list `a` clears the filter. The view remembers
+  the selection and filter when you go back.
+  Enter shows the task's ID, state, runtime, watch status, deadline, log
+  bytes and time since the last log write (including any final marker).
+  The command wraps to
   at most four rows (newlines shown as `⏎`, cut with `…` past four rows),
   then the end of the selected task's log, stripped like `bash_output`
   and capped like it (2000 lines or 50 KiB), opened at the bottom and scrolled
@@ -589,8 +627,9 @@ durable scheduler, cross-session subscription or automatic forge action.
   one has what it left running stopped, and you are told what happened. Esc in
   the output goes back to the list, which comes back after a kill too, with the
   tasks' current state; `q` or esc in the list closes it. In RPC mode, which has no
-  custom components, `ctx.ui.select` over the tasks, and a pick asks the same
-  confirmation before the kill. Without a UI it prints the list with
+  custom components, `ctx.ui.select` includes an option to show older
+  jobs. A pick asks the same confirmation before the kill. Without a UI
+  the command prints the compact list with
   `ctx.ui.notify` and kills nothing.
 
 ## Session lifetime

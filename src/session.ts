@@ -8,6 +8,7 @@ import type { ArchiveQueue } from "./logs.ts";
 import type { Task } from "./registry.ts";
 import type { Collection } from "./wait.ts";
 import type { OutputState } from "./watch-events.ts";
+import type { Widget } from "./widget.ts";
 
 const KEY = Symbol.for("pi-bg-bash.sessions");
 const LEGACY = Symbol.for("pi-bg-bash.registry");
@@ -17,6 +18,8 @@ export type Registry = {
 	ending?: boolean;
 	tasks: Map<string, Task>;
 	nextId: number;
+	finishCount?: number;
+	widget?: Widget;
 	pi?: ExtensionAPI;
 	ctx?: ExtensionContext;
 	poller?: ReturnType<typeof setInterval>;

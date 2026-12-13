@@ -28,7 +28,8 @@ instead of hanging it.
 
 - **Behaviour tests** use `test/behaviour.ts` to install and restore the fake
   clock and process port. `test/agent.ts` adds the completion host and agent
-  events for observation, recovery and overlapping wait tests. The extension
+  events for observation, recovery and overlapping wait tests.
+  `test/visibility.test.ts` exercises the picker, live widget and hidden IDs. The extension
   runs over a scripted fake process table behind the process port, on
   `node:test` mock timers that start at the real now. The test decides when a
   task writes, exits (writing the marker with its nonce), traps SIGTERM, leaves a
