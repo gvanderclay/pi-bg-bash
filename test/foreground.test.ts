@@ -11,9 +11,8 @@ import { describe, it, mock } from "node:test";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 
 import { foregroundRuns } from "../src/foreground.ts";
-import { getRegistry } from "../src/registry.ts";
 import { clock, procs } from "./behaviour.ts";
-import { root, session, text } from "./harness.ts";
+import { getRegistry, root, session, text } from "./harness.ts";
 
 /** Let the call get as far as launching, and return its fake process. */
 async function launched(index = 0) {
@@ -457,17 +456,17 @@ describe("the active foreground runs", () => {
 		proc.write("so far\n");
 		await clock.advance(7000);
 		assert.deepEqual(
-			[...foregroundRuns()].map((run) => run.command),
+			[...foregroundRuns(getRegistry())].map((run) => run.command),
 			["slow-build"],
 		);
-		[...foregroundRuns()][0].promote();
+		[...foregroundRuns(getRegistry())][0].promote();
 		const result = await clock.settle(call);
 		assert.match(
 			text(result),
 			/^The user pressed ctrl\+shift\+b after 7 s: this command was deliberately moved to the background as task bg-1, so you are not blocked on it\. Do not run it again or start a sleep in its place\./,
 		);
 		assert.match(text(result), /Output so far:\nso far\n$/);
-		assert.equal(foregroundRuns().size, 0);
+		assert.equal(foregroundRuns(getRegistry()).size, 0);
 		assert.equal(proc.pidAlive(), true);
 	});
 
@@ -477,7 +476,7 @@ describe("the active foreground runs", () => {
 		const proc = await launched();
 		proc.write("just done\n");
 		proc.exit(0);
-		[...foregroundRuns()][0].promote(); // before the next log poll sees the marker
+		[...foregroundRuns(getRegistry())][0].promote(); // before the next log poll sees the marker
 		assert.equal(text(await clock.settle(call)), "just done\n");
 		assert.equal(text(await s.toolCall("bash_tasks", {})), "No background tasks.");
 	});
@@ -487,10 +486,10 @@ describe("the active foreground runs", () => {
 		const call = s.toolCall("bash", { command: "slow-build" });
 		(await launched()).exit(0);
 		await clock.settle(call);
-		assert.equal(foregroundRuns().size, 0);
+		assert.equal(foregroundRuns(getRegistry()).size, 0);
 		procs.failNextLaunch = new Error("no shell");
 		await clock.settle(s.toolCall("bash", { command: "other-build" })).catch(() => {});
-		assert.equal(foregroundRuns().size, 0);
+		assert.equal(foregroundRuns(getRegistry()).size, 0);
 	});
 
 	it("forgets the foreground call's group when it ends", async () => {

@@ -6,13 +6,13 @@
 // if the agent is idle. The footer shows `bg: N` while N tasks run. A call
 // without `background` is Pi's own `bash` over the same wrapper (`foreground.ts`),
 // and stays foreground unless waitFor matches or the user presses the shortcut.
-import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type TObject, Type } from "typebox";
 
 import { bgCommand } from "./bg.ts";
 import { rotateDebugLog } from "./debug.ts";
 import { declareUnlessReachable } from "./deferred.ts";
-import { COMPLETION_TEXT, foregroundRuns, runForeground } from "./foreground.ts";
+import { COMPLETION_TEXT, checkTimeout, foregroundRuns, runForeground } from "./foreground.ts";
 import { GRACE_MS } from "./kill.ts";
 import { cleanupOldLogs } from "./logs.ts";
 import { stateData, stateText, taskData, taskLine } from "./notify.ts";
@@ -21,13 +21,15 @@ import {
 	attach,
 	endSession,
 	ensurePoller,
-	getRegistry,
 	killTask,
-	setContext,
+	type Registry,
+	refresh,
+	refreshedTasks,
 	startTask,
 	updateFooter,
 } from "./registry.ts";
 import { withTaskTimer } from "./render.ts";
+import { liveTasks } from "./session.ts";
 import { startWatch, validateContains, WATCH_LIMIT } from "./watch.ts";
 import { finishOutputRun, observeOutput, recordKill, resumeOutput, settleOutput, stopOutput } from "./watch-events.ts";
 
@@ -79,16 +81,20 @@ const TASK_FIELDS = {
 };
 
 export default function (pi: ExtensionAPI): void {
-	attach(pi);
+	let current: Registry | undefined;
+	const bind = (ctx: ExtensionContext): Registry => {
+		current = attach(pi, ctx);
+		return current;
+	};
 	// The user can move the running foreground command to the background at once.
 	pi.registerShortcut("ctrl+shift+b", {
 		description: "Move the running foreground command to the background",
 		handler: (ctx) => {
-			setContext(ctx);
+			const registry = bind(ctx);
 			// One press promotes every foreground call in flight: with parallel tool
 			// calls the turn stays blocked until all finish, so several can be running
 			// at once.
-			for (const run of foregroundRuns()) run.promote("shortcut");
+			for (const run of foregroundRuns(registry)) run.promote("shortcut");
 		},
 	});
 	const builtin = createBashToolDefinition(process.cwd());
@@ -121,15 +127,20 @@ export default function (pi: ExtensionAPI): void {
 			),
 		}),
 		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-		renderResult: builtin.renderResult && withTaskTimer(builtin.renderResult),
+		renderResult: builtin.renderResult && withTaskTimer(builtin.renderResult, () => current),
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
-			setContext(ctx);
+			const registry = bind(ctx);
 			if (params.hold && !params.background) throw new Error("hold:true requires background:true.");
 			if (params.waitFor !== undefined && params.background)
 				throw new Error("waitFor applies to foreground calls: drop `background: true`, or drop `waitFor`.");
-			if (!params.background) return runForeground(toolCallId, params, signal, onUpdate, ctx);
+			checkTimeout(params.timeout);
+			if (!params.background) return runForeground(registry, toolCallId, params, signal, onUpdate, ctx);
 			const startedAt = Date.now();
-			const task = await startTask(params.command, ctx, { timeout: params.timeout, hold: params.hold });
+			const task = await startTask(registry, params.command, ctx, {
+				timeout: params.timeout,
+				hold: params.hold,
+				signal,
+			});
 			task.toolCallId = toolCallId;
 			return {
 				structuredContent: {
@@ -180,16 +191,17 @@ export default function (pi: ExtensionAPI): void {
 		}),
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			setContext(ctx);
-			const task = getRegistry().tasks.get(params.id);
+			const registry = bind(ctx);
+			const task = registry.tasks.get(params.id);
 			if (task === undefined || task.ownerSessionId !== ctx.sessionManager.getSessionId())
 				throw new Error(`Unknown task id in this session: ${params.id}. bash_tasks lists tasks.`);
 			validateContains(params.contains);
+			refresh(registry, task);
 			if (params.action === "stop") {
 				if (params.contains !== undefined) throw new Error("contains applies only to start.");
-				stopOutput(task);
+				stopOutput(registry, task);
 			} else {
-				const active = [...getRegistry().tasks.values()].filter((entry) => entry.watch?.state === "active").length;
+				const active = [...registry.tasks.values()].filter((entry) => entry.watch?.state === "active").length;
 				if (task.watch === undefined && active >= WATCH_LIMIT)
 					throw new Error(`At most ${WATCH_LIMIT} output watches may be active; stop one first.`);
 				startWatch(task, params.contains);
@@ -234,10 +246,13 @@ export default function (pi: ExtensionAPI): void {
 		}),
 		// Not read-only: each call moves the task's read position.
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-		async execute(_toolCallId, params) {
-			const task = getRegistry().tasks.get(params.id);
+		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			const registry = bind(ctx);
+			const task = registry.tasks.get(params.id);
 			if (task === undefined) throw new Error(`Unknown task id: ${params.id}. bash_tasks lists this session's tasks.`);
+			refresh(registry, task);
 			const read = readOutput(task, params);
+			if (task.marker) refresh(registry, task);
 			return { structuredContent: read.data, content: [{ type: "text", text: read.text }], details: undefined };
 		},
 	});
@@ -249,8 +264,8 @@ export default function (pi: ExtensionAPI): void {
 		parameters: Type.Object({}),
 		outputSchema: Type.Object({ tasks: Type.Array(Type.Object(TASK_FIELDS)) }),
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-		async execute() {
-			const tasks = [...getRegistry().tasks.values()];
+		async execute(_id, _params, _signal, _onUpdate, ctx) {
+			const tasks = refreshedTasks(bind(ctx));
 			const text = tasks.length === 0 ? "No background tasks." : tasks.map(taskLine).join("\n");
 			return {
 				structuredContent: { tasks: tasks.map(taskData) },
@@ -286,11 +301,12 @@ export default function (pi: ExtensionAPI): void {
 			),
 		}),
 		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
-		async execute(toolCallId, params) {
-			const task = getRegistry().tasks.get(params.id);
+		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
+			const registry = bind(ctx);
+			const task = registry.tasks.get(params.id);
 			if (task === undefined) throw new Error(`Unknown task id: ${params.id}. bash_tasks lists this session's tasks.`);
-			const outcome = await killTask(task, "killed by agent", { notify: false });
-			recordKill(task, toolCallId, outcome);
+			const outcome = await killTask(registry, task, "killed by agent", { notify: false });
+			recordKill(registry, task, toolCallId, outcome);
 			const text =
 				outcome === "finished"
 					? `Task ${task.id} has already finished: ${stateText(task)}.`
@@ -313,36 +329,41 @@ export default function (pi: ExtensionAPI): void {
 	pi.registerCommand("bg", {
 		description: "List background bash tasks: enter shows a task's output, x kills it",
 		handler: async (_args, ctx) => {
-			setContext(ctx);
-			await bgCommand(ctx);
+			const registry = bind(ctx);
+			await bgCommand(registry, ctx);
 		},
 	});
-	pi.on("context_with_system", (event) => {
-		observeOutput(event.messages);
+	pi.on("context_with_system", (event, ctx) => {
+		observeOutput(bind(ctx), event.messages);
 	});
 	pi.on("agent_end", (event, ctx) => {
-		finishOutputRun(event.messages, ctx.signal?.aborted === true);
+		finishOutputRun(bind(ctx), event.messages, ctx.signal?.aborted === true);
 	});
 	pi.on("agent_settled", (event, ctx) => {
-		setContext(ctx);
-		settleOutput(event.aborted);
-		ensurePoller();
+		const registry = bind(ctx);
+		settleOutput(registry, event.aborted);
+		ensurePoller(registry);
 	});
-	pi.on("before_agent_start", (event) => {
-		resumeOutput(event.messageType, event.messageType === "custom" ? event.message.customType : undefined);
+	pi.on("before_agent_start", (event, ctx) => {
+		resumeOutput(bind(ctx), event.messageType, event.messageType === "custom" ? event.message.customType : undefined);
 	});
 	pi.on("model_select", (event) => declareUnlessReachable(pi, DEFERRED_TOOLS, event.model));
 	pi.on("session_start", (_event, ctx) => {
-		setContext(ctx);
+		const registry = bind(ctx);
 		// Pi clears extension statuses on /reload, but the tasks survive.
-		const registry = getRegistry();
 		if (registry.tasks.size > 0) updateFooter(registry);
 		declareUnlessReachable(pi, DEFERRED_TOOLS, ctx.model);
 		rotateDebugLog();
-		cleanupOldLogs(registry.tasks.values());
+		cleanupOldLogs(liveTasks());
 	});
 	// Tasks belong to the session: a reload keeps them (the new load takes them over), every other end kills them.
-	pi.on("session_shutdown", async (event) => {
-		if (event.reason !== "reload") await endSession();
+	pi.on("session_shutdown", async (event, ctx) => {
+		const registry = bind(ctx);
+		if (event.reason !== "reload") await endSession(registry);
+		else {
+			registry.pi = undefined;
+			registry.ctx = undefined;
+		}
+		current = undefined;
 	});
 }

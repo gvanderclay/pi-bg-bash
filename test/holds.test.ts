@@ -2,10 +2,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { HOLDS_KEY, type HoldTable } from "../src/holds.ts";
-import { getRegistry } from "../src/registry.ts";
 import { end, host, observe, ready, shared } from "./agent.ts";
 import { clock, procs } from "./behaviour.ts";
-import { session, start } from "./harness.ts";
+import { getRegistry, session, start } from "./harness.ts";
 
 describe("atomic completion holds", () => {
 	it("rejects no host, wrong session, reload gap and malformed tables before any spawn or reservation", async () => {

@@ -104,14 +104,15 @@ export type Shell = { shell: string; args: string[]; env: NodeJS.ProcessEnv };
  * lacks falls back: `getShellEnv` to `process.env` with `<agent dir>/bin`
  * prepended, `getShellConfig` (or a throw from it) to `sh -c`.
  */
-export function resolveShell(): Shell {
+export function resolveShell(shellPath?: string): Shell {
 	const api = pi as unknown as Record<string, ((...args: never[]) => unknown) | undefined>;
 	let shell = "sh";
 	let args = ["-c"];
 	try {
-		const config = api.getShellConfig?.() as { shell: string; args: string[] } | undefined;
+		const config = pi.getShellConfig(shellPath);
 		if (config !== undefined) ({ shell, args } = config);
 	} catch (error) {
+		if (shellPath) throw error; // Pi rejects an unavailable custom shell.
 		debugError("shell-config", error);
 		// keep sh -c
 	}
@@ -136,6 +137,18 @@ export function resolveShell(): Shell {
 		}
 	}
 	return { shell, args, env };
+}
+
+/** Apply Pi's effective settings once to the command argument, never the wrapper or the display text. */
+export function configuredCommand(
+	api: pi.ExtensionAPI | undefined,
+	command: string,
+	env?: NodeJS.ProcessEnv,
+): { command: string; shell: Shell } {
+	const { shellCommandPrefix, shellPath } = api?.getSettings() ?? {};
+	const shell = resolveShell(shellPath);
+	if (env) shell.env = env;
+	return { command: shellCommandPrefix ? `${shellCommandPrefix}\n${command}` : command, shell };
 }
 
 export type LaunchOptions = {

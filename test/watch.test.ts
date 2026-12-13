@@ -2,12 +2,11 @@
 import assert from "node:assert/strict";
 import { rmSync, truncateSync } from "node:fs";
 import { describe, it } from "node:test";
-import { getRegistry } from "../src/registry.ts";
 import { closeWatch, scanWatch, WATCH_PENDING_BYTES, WATCH_PENDING_LINES } from "../src/watch.ts";
 import { outputState } from "../src/watch-events.ts";
 import { observe } from "./agent.ts";
 import { clock, procs } from "./behaviour.ts";
-import { type Session, session, start, text } from "./harness.ts";
+import { getRegistry, type Session, session, start, text } from "./harness.ts";
 
 const outputs = (s: Session) => s.sent.filter((sent) => sent.message.customType === "pi-bg-bash-output");
 const records = (content: string) =>
@@ -35,9 +34,9 @@ describe("native output subscription", () => {
 		s.faults.failSend = true;
 		procs.of(id).write("event\n");
 		await clock.tick();
-		assert.equal(outputState().outstanding?.sent, false);
+		assert.equal(outputState(getRegistry()).outstanding?.sent, false);
 		await s.toolCall("bash_watch", { id, action: "stop" });
-		assert.equal(outputState().outstanding, undefined);
+		assert.equal(outputState(getRegistry()).outstanding, undefined);
 		s.faults.failSend = false;
 		await clock.tick();
 		assert.equal(outputs(s).length, 0);
@@ -46,7 +45,7 @@ describe("native output subscription", () => {
 		s.faults.failSend = true;
 		procs.of(other).write("pending\n");
 		await clock.tick();
-		assert.equal(outputState().outstanding?.sent, false);
+		assert.equal(outputState(getRegistry()).outstanding?.sent, false);
 		procs.of(other).exit(0);
 		s.faults.failSend = false;
 		await clock.tick();
@@ -222,7 +221,7 @@ describe("native output subscription", () => {
 		s.faults.failSend = true;
 		procs.of(id).write("line\n");
 		await clock.tick();
-		const token = outputState().outstanding!.token;
+		const token = outputState(getRegistry()).outstanding!.token;
 		await s.shutdown("reload");
 		const fresh = session({ id: s.id });
 		await clock.tick();

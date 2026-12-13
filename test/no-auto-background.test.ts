@@ -2,9 +2,8 @@
 // Fake processes + fake time only; no real long waits or model/provider calls.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { getRegistry } from "../src/registry.ts";
 import { clock, procs } from "./behaviour.ts";
-import { session, start, text } from "./harness.ts";
+import { getRegistry, session, start, text } from "./harness.ts";
 
 describe("ordinary bash never automatically backgrounds", () => {
 	it("waits beyond the former 120s threshold, returns normal output/exit, and sends no completion notice", async () => {

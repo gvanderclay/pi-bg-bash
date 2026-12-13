@@ -5,10 +5,8 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
-
-import { getRegistry } from "../src/registry.ts";
 import { clock, procs } from "./behaviour.ts";
-import { gzipped, resetRegistry, session, start, text } from "./harness.ts";
+import { getRegistry, gzipped, resetRegistry, session, start, text } from "./harness.ts";
 
 /** Make the log unreadable for the duration of `body`. */
 async function unreadable(logPath: string, body: () => Promise<void>): Promise<void> {

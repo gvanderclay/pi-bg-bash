@@ -3,10 +3,9 @@
 // knows, so a red run never starts anything real.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-
 import { foregroundRuns } from "../src/foreground.ts";
 import { clock, procs } from "./behaviour.ts";
-import { type Session, session, text } from "./harness.ts";
+import { getRegistry, type Session, session, text } from "./harness.ts";
 
 const HINT_KEY = "pi-bg-bash-hint";
 const HINT_TEXT = "(ctrl+shift+b to background)";
@@ -103,7 +102,7 @@ describe("firing the shortcut", () => {
 	it("does nothing when no foreground command is running", async () => {
 		const s = session();
 		s.shortcut("ctrl+shift+b");
-		assert.equal(foregroundRuns().size, 0);
+		assert.equal(foregroundRuns(getRegistry()).size, 0);
 		assert.deepEqual(s.statuses, []);
 		assert.equal(s.sent.length, 0);
 		assert.equal(text(await s.toolCall("bash_tasks", {})), "No background tasks.");
@@ -250,7 +249,7 @@ describe("a stale context", () => {
 		proc.exit(0);
 		const result = await clock.settle(call);
 		assert.equal(result.isError, undefined);
-		assert.equal(foregroundRuns().size, 0, "the run is removed even when the hint clear throws");
+		assert.equal(foregroundRuns(getRegistry()).size, 0, "the run is removed even when the hint clear throws");
 	});
 
 	it("ignores a stale context when the hint callback fires, and the call still settles", async () => {
@@ -262,7 +261,7 @@ describe("a stale context", () => {
 		proc.exit(0);
 		const result = await clock.settle(call);
 		assert.equal(result.isError, undefined);
-		assert.equal(foregroundRuns().size, 0, "the run is removed even when the hint show throws");
+		assert.equal(foregroundRuns(getRegistry()).size, 0, "the run is removed even when the hint show throws");
 	});
 });
 

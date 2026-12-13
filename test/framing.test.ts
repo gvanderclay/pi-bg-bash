@@ -17,6 +17,7 @@ import {
 import { deliverOutput } from "../src/watch-events.ts";
 import { observe } from "./agent.ts";
 import { fixture, resetScenario } from "./behaviour.ts";
+import { getRegistry } from "./harness.ts";
 
 const token = fc.constantFrom(
 	{ raw: Buffer.from("α"), text: "α" },
@@ -131,8 +132,8 @@ it("accounts for every accepted or dropped line and stays within both queue and 
 					const expected = [...watch.pending];
 					const sent: OutputLine[] = [];
 					do {
-						deliverOutput();
-						deliverOutput();
+						deliverOutput(getRegistry());
+						deliverOutput(getRegistry());
 						assert.equal(s.sent.length, 1, "one unobserved batch");
 						const content = s.sent[0].message.content;
 						assert.ok(Buffer.byteLength(content) <= WATCH_PENDING_BYTES);

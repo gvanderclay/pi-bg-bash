@@ -7,9 +7,8 @@ import { describe, it } from "node:test";
 
 import { foregroundRuns } from "../src/foreground.ts";
 import { processPort } from "../src/port.ts";
-import { getRegistry } from "../src/registry.ts";
 import { clock, procs } from "./behaviour.ts";
-import { keys, session, start, text } from "./harness.ts";
+import { getRegistry, keys, session, start, text } from "./harness.ts";
 
 describe("/reload", () => {
 	it("restores the running count on each new footer before the next poll and clears it on the last exit", async () => {
@@ -68,7 +67,7 @@ describe("/reload", () => {
 		const fresh = session({ id: old.id });
 		assert.deepEqual(procs.all[0].signals, []);
 		assert.deepEqual(
-			[...foregroundRuns()].map((run) => run.command),
+			[...foregroundRuns(getRegistry())].map((run) => run.command),
 			["slow-build"],
 		);
 		// A reload loads a fresh copy of the module (`moduleCache: false`): it sees the same runs.
@@ -76,7 +75,7 @@ describe("/reload", () => {
 		const copy = (await import(reloaded)) as typeof import("../src/foreground.ts");
 		assert.notEqual(copy.foregroundRuns, foregroundRuns);
 		assert.deepEqual(
-			[...copy.foregroundRuns()].map((run) => run.command),
+			[...copy.foregroundRuns(getRegistry())].map((run) => run.command),
 			["slow-build"],
 		);
 		procs.all[0].exit(0);

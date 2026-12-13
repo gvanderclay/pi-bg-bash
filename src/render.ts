@@ -2,7 +2,7 @@ import type { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Container, Text } from "@earendil-works/pi-tui";
 
 import { runtimeText, stateText } from "./notify.ts";
-import { getRegistry, type Task, updateFooter } from "./registry.ts";
+import { type Registry, type Task, updateFooter } from "./registry.ts";
 
 type RenderResult = NonNullable<ReturnType<typeof createBashToolDefinition>["renderResult"]>;
 type Args = Parameters<RenderResult>;
@@ -23,9 +23,10 @@ export function timerText(task: Task): string {
  * call started or became a background task. Pi's line would show how long the call took, which
  * for `background: true` is no time at all.
  */
-export function withTaskTimer(builtin: RenderResult): RenderResult {
+export function withTaskTimer(builtin: RenderResult, current: () => Registry | undefined): RenderResult {
 	return (result: Args[0], options: Args[1], theme: Args[2], context: Args[3]) => {
-		const registry = getRegistry();
+		const registry = current();
+		if (registry === undefined) return builtin(result, options, theme, context);
 		const task = [...registry.tasks.values()].find((t) => t.toolCallId === context.toolCallId);
 		if (task === undefined) return builtin(result, options, theme, context);
 		const state = context.state as { taskTimer?: ReturnType<typeof setInterval> };
@@ -40,7 +41,7 @@ export function withTaskTimer(builtin: RenderResult): RenderResult {
 				context.invalidate();
 				// Invalidating marks the row stale; the screen only redraws on a render request, which an idle
 				// agent never makes. Pi requests one on every status update.
-				updateFooter();
+				updateFooter(registry);
 			}, 1000);
 			timer.unref?.();
 			state.taskTimer = timer;

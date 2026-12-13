@@ -14,6 +14,17 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Foreground and background commands use Pi's effective `shellPath` and
+  `shellCommandPrefix` once and keep the original command for display.
+- Both launch paths reject invalid timeouts before spawning. Keyboard
+  promotion now retains the original deadline, just like `waitFor`.
+  Matching `waitFor` skips ANSI colors and titles split across reads.
+- Cancellation before or during background launch refunds any provisional
+  hold and stops an incomplete launch. A detached task stays independent.
+- Concurrent Pi sessions have separate tasks, UI, foreground promotions
+  and notifications. Reading, listing and killing share a terminal state
+  and runtime even before the first poll.
+
 - `/reload` restores the `bg: N` footer immediately when background tasks
   are still running.
 - When the exit marker arrives in pieces, `bash_output` keeps the first byte

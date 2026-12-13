@@ -3,10 +3,9 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import * as fc from "fast-check";
-import { getRegistry } from "../src/registry.ts";
 import { end, host, observe, ready, settle } from "./agent.ts";
 import { clock, procs, resetScenario } from "./behaviour.ts";
-import { session, start } from "./harness.ts";
+import { getRegistry, session, start } from "./harness.ts";
 
 const output = 1;
 const terminal = 2;

@@ -1,11 +1,7 @@
-// The task registry, kept on `globalThis` because Pi loads extensions with
-// `moduleCache: false`: module state does not survive `/reload`, this does.
-// It holds the 2 s poller, the 250 ms log-limit check, and the current `pi` and
-// context, which each load refreshes.
+// Registry operations always target one session, including timer callbacks.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { debug, debugError, exitFields, taskFields } from "./debug.ts";
-import type { ForegroundRun } from "./foreground.ts";
 import type { GzipIndex } from "./gzip.ts";
 import { removeHold } from "./holds.ts";
 import { groupAlive, killGroup, type ProcessGroup } from "./kill.ts";
@@ -14,10 +10,11 @@ import { appendLimitMarker, gzipLog, overLogLimit } from "./logs.ts";
 import { locateMarker, type Marker } from "./logview.ts";
 import { sendCompletion } from "./notify.ts";
 import { processPort } from "./port.ts";
+import { getRegistry, type Registry, registerGroup, sessions } from "./session.ts";
 import type { Watch } from "./watch.ts";
-import { finalizeOutput, type OutputState, outputPending, pumpOutput } from "./watch-events.ts";
+import { finalizeOutput, outputPending, pumpOutput } from "./watch-events.ts";
 
-const KEY = Symbol.for("pi-bg-bash.registry");
+export { getRegistry, type Registry } from "./session.ts";
 /** How often the poller looks at running tasks. */
 export const POLL_MS = 2000;
 /** How often the stat-only log-limit check runs: fast enough that a runaway writes little past the limit. */
@@ -86,69 +83,18 @@ export type Task = {
 	toolCallId?: string;
 };
 
-type Registry = {
-	tasks: Map<string, Task>;
-	nextId: number;
-	pi?: ExtensionAPI;
-	ctx?: ExtensionContext;
-	poller?: ReturnType<typeof setInterval>;
-	/** The fast log-limit check; separate from the poller so the limit barely overshoots. */
-	limitTimer?: ReturnType<typeof setInterval>;
-	/** The current launch for each PID. Old tasks retain their own retired group. */
-	groups: Map<number, ProcessGroup>;
-	/** One gate per spawn under way; it opens once the spawn's pid is in `groups`. */
-	launching: Set<Promise<void>>;
-	/** Foreground calls in flight. Here, not in `foreground.ts`, so a reloaded copy of it sees them. */
-	foreground: Set<ForegroundRun>;
-	output?: OutputState;
-};
-
-/** A /reload from the PID-only registry must keep its recorded empty groups retired. */
-function upgradeGroups(registry: Registry): void {
-	const previous = registry as unknown as { groups?: Set<number>; emptyGroups?: Set<number> };
-	const groups = new Map<number, ProcessGroup>();
-	for (const pid of previous.groups ?? []) groups.set(pid, { pid, empty: previous.emptyGroups?.has(pid) ?? false });
-	for (const task of registry.tasks.values()) {
-		const { pid } = task;
-		task.group = groups.get(pid) ?? { pid, empty: previous.emptyGroups?.has(pid) ?? false };
-		groups.set(pid, task.group);
-	}
-	registry.groups = groups;
-}
-
-/** The one registry of this Pi process. */
-export function getRegistry(): Registry {
-	const holder = globalThis as unknown as Record<symbol, Registry | undefined>;
-	const registry = (holder[KEY] ??= {
-		tasks: new Map(),
-		nextId: 1,
-		groups: new Map(),
-		launching: new Set(),
-		foreground: new Set(),
-	});
-	// A registry left by an older copy of the extension may lack later fields.
-	if (!(registry.groups instanceof Map)) upgradeGroups(registry);
-	registry.launching ??= new Set();
-	registry.foreground ??= new Set();
-	return registry;
-}
-
 /**
  * Start a task through the process port and remember its group for the session-end kill.
  * The gate lets `endSession` wait for a spawn under way and then kill it too.
  */
-export async function launchGroup(options: LaunchOptions): Promise<ProcessGroup> {
-	const registry = getRegistry();
+export async function launchGroup(registry: Registry, options: LaunchOptions): Promise<ProcessGroup> {
+	if (registry.ending) throw new Error("Session is shutting down.");
 	let open!: () => void;
 	const gate = new Promise<void>((resolve) => (open = resolve));
 	registry.launching.add(gate);
 	try {
 		const pid = await processPort().launch(options);
-		const previous = registry.groups.get(pid);
-		if (previous !== undefined) previous.empty = true;
-		const group = { pid, empty: false };
-		registry.groups.set(pid, group);
-		return group;
+		return registerGroup(registry, pid);
 	} finally {
 		registry.launching.delete(gate);
 		open();
@@ -156,8 +102,7 @@ export async function launchGroup(options: LaunchOptions): Promise<ProcessGroup>
 }
 
 /** Stop remembering a group for the session-end kill: the foreground call it led ended (leftovers, if any, are no longer tracked, as with Pi's own bash). */
-export function forgetGroup(group: ProcessGroup): void {
-	const { groups } = getRegistry();
+export function forgetGroup({ groups }: Registry, group: ProcessGroup): void {
 	if (groups.get(group.pid) === group) groups.delete(group.pid);
 }
 
@@ -167,8 +112,8 @@ export function forgetGroup(group: ProcessGroup): void {
  * command in flight, after any spawn under way has resolved. The tasks are then forgotten:
  * they belonged to the session that ended, and their completion is never reported.
  */
-export async function endSession(): Promise<void> {
-	const registry = getRegistry();
+export async function endSession(registry: Registry): Promise<void> {
+	registry.ending = true;
 	stopTimers(registry);
 	while (registry.launching.size > 0) await Promise.all(registry.launching);
 	stopTimers(registry); // adoption of a pending launch can have restarted them
@@ -187,40 +132,35 @@ export async function endSession(): Promise<void> {
 	}
 	registry.output = undefined;
 	const groups = [...registry.groups.values()].filter((group) => !group.empty);
-	registry.groups.clear();
 	registry.tasks.clear();
 	updateFooter(registry);
 	debug("session-end", { tasks: tasks.length, groups: groups.map((group) => group.pid) });
 	const killed = await Promise.allSettled(groups.map((group) => killGroup(group)));
+	registry.groups.clear();
+	if (sessions().get(registry.sessionId) === registry) sessions().delete(registry.sessionId);
 	for (const result of killed) if (result.status === "rejected") debugError("session-end-kill", result.reason);
 }
 
 /** A fresh load: use this `pi` and context from now on, and replace the poller. */
-export function attach(pi: ExtensionAPI): void {
-	const registry = getRegistry();
-	registry.pi = pi;
-	stopTimers(registry);
-	startPollerIfNeeded(registry);
+export function attach(pi: ExtensionAPI, ctx: ExtensionContext): Registry {
+	const registry = getRegistry(ctx.sessionManager.getSessionId());
+	registry.ctx = ctx;
+	if (registry.pi !== pi) {
+		registry.pi = pi;
+		stopTimers(registry);
+		ensurePoller(registry);
+	}
+	return registry;
 }
 
-/** The context the footer is drawn through. */
-export function setContext(ctx: ExtensionContext): void {
-	getRegistry().ctx = ctx;
-}
-
-/** Recovery may create pending delivery after the last running task stopped its timer. */
-export function ensurePoller(): void {
-	startPollerIfNeeded(getRegistry());
-}
-
-export function runningCount(registry = getRegistry()): number {
+export function runningCount(registry: Registry): number {
 	let running = 0;
 	for (const task of registry.tasks.values()) if (task.state === "running") running++;
 	return running;
 }
 
 /** Footer: `bg: N` while N > 0 tasks run, cleared at 0. A stale context must not break the caller. */
-export function updateFooter(registry: Registry = getRegistry()): void {
+export function updateFooter(registry: Registry): void {
 	try {
 		const running = runningCount(registry);
 		registry.ctx?.ui.setStatus("bg", running > 0 ? `bg: ${running}` : undefined);
@@ -233,12 +173,11 @@ export function updateFooter(registry: Registry = getRegistry()): void {
 export { makeTask, type Reservation, release, reserve, startTask } from "./task.ts";
 
 /** Register a running task: it shows in the footer and the list, and the poller reports its end. */
-export function adopt(task: Task): Task {
-	const registry = getRegistry();
+export function adopt(registry: Registry, task: Task): Task {
 	registry.tasks.set(task.id, task);
 	debug("task-start", { ...taskFields(task), cwd: task.cwd, deadline: task.deadline });
 	updateFooter(registry);
-	startPollerIfNeeded(registry);
+	ensurePoller(registry);
 	return task;
 }
 
@@ -253,7 +192,8 @@ function stopLimitTimer(registry: Registry): void {
 	registry.limitTimer = undefined;
 }
 
-function startPollerIfNeeded(registry: Registry): void {
+export function ensurePoller(registry: Registry): void {
+	if (registry.ending) return;
 	if (registry.poller === undefined && hasPending(registry)) {
 		registry.poller = setInterval(() => poll(registry), POLL_MS);
 		registry.poller.unref();
@@ -276,12 +216,12 @@ function checkLogLimits(registry: Registry): void {
 /** A task the poller still has work for: running, or ended and not yet reported. */
 function hasPending(registry: Registry): boolean {
 	for (const task of registry.tasks.values()) if (task.state === "running" || !task.notified) return true;
-	return outputPending();
+	return outputPending(registry);
 }
 
 /** Settle a running task if its marker appeared or its pid is gone. Updates the footer; never reports. */
-function refresh(registry: Registry, task: Task): void {
-	if (task.state !== "running") return;
+export function refresh(registry: Registry, task: Task): void {
+	if (task.state !== "running" || task.killing !== undefined) return;
 	// Liveness first: the wrapper writes the marker before it exits, so a
 	// dead pid with no marker after this read really is an unknown exit.
 	const alive = !task.group.empty && processPort().pidAlive(task.pid);
@@ -301,13 +241,39 @@ function refresh(registry: Registry, task: Task): void {
 		unreadable = true;
 	}
 	if (marker === undefined && alive && !unreadable) return;
-	task.endedAt = Date.now();
-	task.state = marker === undefined ? "exit-unknown" : "exited";
-	task.exitCode = marker?.code;
+	settleTask(registry, task, marker);
 	// Remember the first observation of an empty group, including exits without a marker.
 	groupAlive(task.group);
+	debug("task-exit", { ...exitFields(task), by: "refresh" });
+}
+
+/** Record the first outcome once, whichever observer found it. */
+function settleTask(registry: Registry, task: Task, marker?: Marker, reason?: KillReason): void {
+	if (task.state !== "running") return;
+	task.endedAt = Date.now();
+	if (marker !== undefined) {
+		task.state = "exited";
+		task.exitCode = marker.code;
+	} else if (reason !== undefined) {
+		task.state = "killed";
+		task.reason = reason;
+	} else {
+		task.state = "exit-unknown";
+	}
 	updateFooter(registry);
-	debug("task-exit", { ...exitFields(task), by: "poller" });
+}
+
+/** All task views reconcile a snapshot before displaying it. */
+export function refreshedTasks(registry: Registry): Task[] {
+	const tasks = [...registry.tasks.values()];
+	for (const task of tasks) {
+		try {
+			refresh(registry, task);
+		} catch (error) {
+			debugError("refresh", error, taskFields(task));
+		}
+	}
+	return tasks;
 }
 
 /** One task's tick: settle it, enforce its deadline and the log limit, then report it if it ended and is unreported. */
@@ -319,7 +285,7 @@ function pollTask(registry: Registry, task: Task): void {
 		if (task.deadline !== undefined && Date.now() >= task.deadline) {
 			debug("deadline", { ...taskFields(task), deadline: task.deadline });
 			// still running: the next tick asks again
-			killTask(task, "timed out", { notify: true }).catch((error) =>
+			killTask(registry, task, "timed out", { notify: true }).catch((error) =>
 				debugError("deadline-kill", error, taskFields(task)),
 			);
 		}
@@ -338,13 +304,13 @@ function pollTask(registry: Registry, task: Task): void {
  * one is, once the group is gone.
  */
 export async function killTask(
+	registry: Registry,
 	task: Task,
 	reason: KillReason,
 	options: { notify: boolean },
 ): Promise<StopResult | "finished" | "cleared" | "leftover-stuck"> {
-	const registry = getRegistry();
 	debug("kill-request", { ...taskFields(task), reason, notify: options.notify, joined: task.killing !== undefined });
-	if (task.killing === undefined) refresh(registry, task);
+	refresh(registry, task);
 	const suppress = !options.notify && !task.notified;
 	if (suppress) task.notified = true;
 	try {
@@ -357,7 +323,7 @@ export async function killTask(
 		// A failed tool call returned no terminal result. Still deliver a later exit.
 		if (suppress && registry.tasks.get(task.id) === task) {
 			task.notified = false;
-			startPollerIfNeeded(registry);
+			ensurePoller(registry);
 		}
 		throw error;
 	}
@@ -399,17 +365,7 @@ async function stopGroup(registry: Registry, task: Task, reason: KillReason, not
 	const limited = reason === "log limit passed";
 	const how = await killGroup(task.group, limited ? "immediate" : "normal");
 	const marker = limited ? recordLimit(task) : undefined;
-	task.endedAt = Date.now();
-	if (marker !== undefined) {
-		task.state = "exited";
-		task.exitCode = marker.code;
-	} else if (how === "gone") {
-		task.state = "exit-unknown";
-	} else {
-		task.state = "killed";
-		task.reason = reason;
-	}
-	updateFooter(registry);
+	settleTask(registry, task, marker, how === "gone" ? undefined : reason);
 	debug("kill", { ...exitFields(task), reason, outcome: how });
 	if (notify) {
 		try {
@@ -433,7 +389,7 @@ function poll(registry: Registry): void {
 		}
 	}
 	try {
-		pumpOutput();
+		pumpOutput(registry);
 	} catch (error) {
 		debugError("watch-delivery", error);
 	}
@@ -445,7 +401,7 @@ function notifyOnce(registry: Registry, task: Task): void {
 	if (task.notified || registry.pi === undefined) return;
 	task.notified = true;
 	try {
-		finalizeOutput(task);
+		finalizeOutput(registry, task);
 		sendCompletion(registry.pi, task);
 	} catch (error) {
 		task.notified = false;

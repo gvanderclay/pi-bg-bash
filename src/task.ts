@@ -1,21 +1,20 @@
 // Task construction and launch, shared by background calls and foreground promotion.
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { debugError } from "./debug.ts";
 import { removeHold, reserveHold } from "./holds.ts";
-import type { ProcessGroup } from "./kill.ts";
-import { sessionLogDir } from "./launch.ts";
-import { adopt, getRegistry, launchGroup, type Task } from "./registry.ts";
+import { killGroup, type ProcessGroup } from "./kill.ts";
+import { configuredCommand, sessionLogDir } from "./launch.ts";
+import { adopt, forgetGroup, launchGroup, type Registry, type Task } from "./registry.ts";
 
 /** A log, id and nonce reserved for a command about to launch. */
 export type Reservation = { id: string; logPath: string; nonce: string };
 
-/** Reserve the next free task id and its log under `sessionId`. Ids restart per process but logs belong to the session: skip any id an earlier run of it used. */
-export function reserve(sessionId: string): Reservation {
-	const registry = getRegistry();
-	const dir = sessionLogDir(sessionId);
+/** Reserve the next free task id and its log under `sessionId`. Ids restart per session but logs belong to the session: skip any id an earlier run of it used. */
+export function reserve(registry: Registry): Reservation {
+	const dir = sessionLogDir(registry.sessionId);
 	let id: string;
 	do id = `bg-${registry.nextId++}`;
 	while (existsSync(join(dir, `${id}.log`)) || existsSync(join(dir, `${id}.log.gz`)));
@@ -23,8 +22,7 @@ export function reserve(sessionId: string): Reservation {
 }
 
 /** Give back the id of a reservation nothing came of, when it is the newest, so ids stay consecutive. */
-export function release(reservation: Reservation): void {
-	const registry = getRegistry();
+export function release(registry: Registry, reservation: Reservation): void {
 	if (reservation.id === `bg-${registry.nextId - 1}`) registry.nextId--;
 }
 
@@ -57,7 +55,7 @@ export function makeTask(
 		nonce,
 		scanFrom: 0,
 		startedAt,
-		deadline: launched.timeout !== undefined && launched.timeout > 0 ? startedAt + launched.timeout * 1000 : undefined,
+		deadline: launched.timeout !== undefined ? startedAt + launched.timeout * 1000 : undefined,
 		state: "running",
 		readPosition: 0,
 		notified: false,
@@ -67,18 +65,31 @@ export function makeTask(
 
 /** Start `command` as a registered background task under `ctx`'s session. */
 export async function startTask(
+	registry: Registry,
 	command: string,
 	ctx: ExtensionContext,
-	options: { timeout?: number; hold?: boolean } = {},
+	options: { timeout?: number; hold?: boolean; signal?: AbortSignal } = {},
 ): Promise<Task> {
-	getRegistry().ctx = ctx;
-	const ownerSessionId = ctx.sessionManager.getSessionId();
+	if (options.signal?.aborted) throw new Error("Command aborted");
+	const ownerSessionId = registry.sessionId;
 	const holdId = options.hold ? reserveHold(ownerSessionId) : undefined;
+	let reservation: Reservation | undefined;
+	let group: ProcessGroup | undefined;
 	try {
-		const reservation = reserve(ownerSessionId);
+		reservation = reserve(registry);
 		const { logPath, nonce } = reservation;
-		const group = await launchGroup({ command, cwd: ctx.cwd, logPath, nonce, sessionEnv: sessionEnv(ctx) });
+		const launch = {
+			...configuredCommand(registry.pi, command),
+			cwd: ctx.cwd,
+			logPath,
+			nonce,
+			sessionEnv: sessionEnv(ctx),
+		};
+		if (options.signal?.aborted) throw new Error("Command aborted");
+		group = await launchGroup(registry, launch);
+		if (options.signal?.aborted) throw new Error("Command aborted");
 		return adopt(
+			registry,
 			makeTask(reservation, {
 				command,
 				cwd: ctx.cwd,
@@ -97,7 +108,24 @@ export async function startTask(
 				debugError("hold-refund", cleanupError);
 			}
 		}
+		if (reservation) {
+			if (group) await discardLaunch(registry, group, reservation.logPath);
+			release(registry, reservation);
+		}
 		throw error;
+	}
+}
+
+/** Only delete a log we created, and keep a stuck group tracked for shutdown. */
+async function discardLaunch(registry: Registry, group: ProcessGroup, logPath: string): Promise<void> {
+	try {
+		await killGroup(group, "immediate");
+		if (group.empty) {
+			forgetGroup(registry, group);
+			rmSync(logPath, { force: true });
+		}
+	} catch (error) {
+		debugError("discard-launch", error, { pid: group.pid, logPath });
 	}
 }
 
