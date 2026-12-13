@@ -31,6 +31,7 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_wait`, `bas
   compares single-member and indexed gzip page reads outside CI.
 - `node test/runtime-probe.mjs` runs the optional real-time Pi session
   scenarios against the installed Pi with deterministic local replies.
+  Development and CI use Pi 1.10.0.
   `node scripts/benchmark-completions.mjs` measures parallel exits and model
   requests. Both accept an alternate Pi `node_modules` directory.
 - `node scripts/check-pack.mjs` after changing `package.json` `files` or adding

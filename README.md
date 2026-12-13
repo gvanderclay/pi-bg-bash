@@ -68,7 +68,7 @@ at once instead of waiting.
   the output while the command keeps running as a task, for a server that
   should stay up.
 - A codemode script's `await tools.bash(...)` resolves to Pi's bash object,
-  `{ output, truncated, full_output_path?, exit_code?, wall_time_seconds, task_id? }`.
+  `{ output, truncated, full_output_path?, full_output_error?, exit_code?, wall_time_seconds, task_id? }`.
   When the command goes on as a task (`background: true`, a `waitFor` match
   or the user's `ctrl+shift+b`), `task_id` holds its id for `bash_output`,
   `bash_wait` or `bash_kill`, `exit_code` is absent, `output` holds the output so far (empty
@@ -241,7 +241,10 @@ output kept.
   finished call. A command that ends in the same instant ends normally.
   The task's `bash_output` continues after the output the promoted call showed
   (never re-read). A truncated output's "Full output" footer points at the task's
-  log, not at Pi's temp file, which is deleted; the result carries no `details`.
+  live log. Pi's temporary copy is removed. If Pi reports a temporary file
+  error, promotion still returns the live log path. Ordinary foreground
+  calls retain Pi's `full_output_error` when saving failed. A promoted
+  result carries no `details`.
   The text says how long the command had actually run.
 - **`waitFor`:** a plain substring (not a regex) matched against the stripped
   output as it arrives, including across two reads and inside a line that has
@@ -341,7 +344,9 @@ running or finished.
 
 ## Waiting for tasks
 
-Use `bash_wait` when the next step depends on results. A codemode script
+Use `bash_wait` when the next step depends on results. On Pi 1.9 or later,
+`text(await api("bash_wait"))` shows its signature inside codemode, even
+when it is deferred. A codemode script
 can start jobs together, collect their states and inspect only failures.
 
 ```js
@@ -406,7 +411,7 @@ is open-world.
 
 ## Output events and completion holds
 
-The output-event capability is tested with Pi 1.5.0. Start the command through the
+The output-event capability is tested with Pi 1.5.0 and 1.10.0. Start the command through the
 existing `bash` tool with `background: true`, then call the native `bash_watch`
 tool with its id. Launch permissions still apply to the original bash command;
 the subscription cannot launch, adopt or kill processes, or read arbitrary paths.

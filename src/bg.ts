@@ -123,7 +123,7 @@ function taskList(
 	};
 	build(selectedId, 0);
 	return {
-		render: (width: number): string[] => container.render(width),
+		render: (width: number): readonly string[] => container.render(width),
 		invalidate: (): void => container.invalidate(),
 		handleInput(data: string): void {
 			const task = current();

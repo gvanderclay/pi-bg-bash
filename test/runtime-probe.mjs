@@ -512,3 +512,19 @@ test("a collected held result still requires its individual completion", async (
     assert.deepEqual(f.errors, []);
   } finally { await f.close(); }
 });
+
+if (Number(version.split(".")[1]) >= 9) {
+  test("codemode api exposes deferred wait parameters, timing and result fields", async () => {
+    const f = await fixture(undefined, n => n === 1 ?
+      [toolCall("codemode", "lookup", {code:'text(await api("bash_wait"));'})] : []);
+    try {
+      await f.session.prompt("look up bash_wait");
+      const lookup = f.session.messages.find(m => m.role === "toolResult" && m.toolCallId === "lookup");
+      const signature = lookup.content.map(part => part.text).join("\n");
+      assert.match(signature, /tools\.bash_wait\(args: .*ids: string\[\].*mode\?.*timeout\?/);
+      assert.match(signature, /default 30, maximum 300/);
+      assert.match(signature, /waited_ms.*completed:.*running:/);
+      assert.deepEqual(f.errors, []);
+    } finally { await f.close(); }
+  });
+}

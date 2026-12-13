@@ -268,7 +268,12 @@ export default function (pi: ExtensionAPI): void {
 			ids: Type.Array(TASK_ID, { minItems: 1, maxItems: WAIT_IDS, uniqueItems: true }),
 			mode: Type.Optional(Type.Union([Type.Literal("any"), Type.Literal("all")], { default: "all" })),
 			timeout: Type.Optional(
-				Type.Number({ exclusiveMinimum: 0, maximum: MAX_WAIT, default: DEFAULT_WAIT, description: "Seconds" }),
+				Type.Number({
+					exclusiveMinimum: 0,
+					maximum: MAX_WAIT,
+					default: DEFAULT_WAIT,
+					description: "Seconds, default 30, maximum 300",
+				}),
 			),
 		}),
 		outputSchema: Type.Object({
