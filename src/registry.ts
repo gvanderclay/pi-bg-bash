@@ -11,7 +11,7 @@ import { appendLimitMarker, archive, overLogLimit } from "./logs.ts";
 import { locateMarker, type Marker } from "./logview.ts";
 import { processPort } from "./port.ts";
 import { getRegistry, type Registry, registerGroup, sessions } from "./session.ts";
-import type { Watch } from "./watch.ts";
+import { WATCH_POLL_BYTES, WATCH_POLL_MS, type Watch } from "./watch.ts";
 import { finalizeOutput, outputPending, pumpOutput } from "./watch-events.ts";
 import { scheduleWidget, stopWidget } from "./widget.ts";
 
@@ -225,11 +225,52 @@ function stopTimers(registry: Registry): void {
 	if (registry.poller !== undefined) clearInterval(registry.poller);
 	registry.poller = undefined;
 	stopLimitTimer(registry);
+	stopWatchTimer(registry);
+	if (registry.watchKick !== undefined) clearTimeout(registry.watchKick);
+	registry.watchKick = undefined;
 }
 
 function stopLimitTimer(registry: Registry): void {
 	if (registry.limitTimer !== undefined) clearInterval(registry.limitTimer);
 	registry.limitTimer = undefined;
+}
+
+function stopWatchTimer(registry: Registry): void {
+	if (registry.watchTimer !== undefined) clearInterval(registry.watchTimer);
+	registry.watchTimer = undefined;
+}
+
+function hasActiveWatch(registry: Registry): boolean {
+	for (const task of registry.tasks.values()) if (task.watch?.state === "active") return true;
+	return false;
+}
+
+/** Reconcile watched tasks, scan within the per-tick budget, and deliver one batch. */
+function checkWatches(registry: Registry): void {
+	for (const task of registry.tasks.values()) {
+		if (task.watch?.state !== "active") continue;
+		try {
+			refresh(registry, task);
+		} catch (error) {
+			debugError("refresh", error, taskFields(task));
+		}
+	}
+	try {
+		pumpOutput(registry, WATCH_POLL_BYTES);
+	} catch (error) {
+		debugError("watch-delivery", error);
+	}
+	if (!hasActiveWatch(registry)) stopWatchTimer(registry);
+}
+
+function ensureWatchTimer(registry: Registry): void {
+	if (!hasActiveWatch(registry)) {
+		stopWatchTimer(registry);
+		return;
+	}
+	if (registry.watchTimer !== undefined) return;
+	registry.watchTimer = setInterval(() => checkWatches(registry), WATCH_POLL_MS);
+	registry.watchTimer.unref();
 }
 
 export function ensurePoller(registry: Registry): void {
@@ -242,6 +283,7 @@ export function ensurePoller(registry: Registry): void {
 		registry.limitTimer = setInterval(() => checkLogLimits(registry), LOG_LIMIT_MS);
 		registry.limitTimer.unref();
 	}
+	ensureWatchTimer(registry);
 }
 
 /** A stat-only check, faster than the poller, so a runaway is killed just past the limit instead of a whole tick past it. */
@@ -430,7 +472,7 @@ function poll(registry: Registry): void {
 		}
 	}
 	try {
-		pumpOutput(registry);
+		pumpOutput(registry, 0);
 	} catch (error) {
 		debugError("watch-delivery", error);
 	}

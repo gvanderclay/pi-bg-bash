@@ -4,8 +4,7 @@
 // the command keeps writing after it. Offsets in this view ("virtual" offsets)
 // skip the marker's bytes, so read positions stay valid whether or not the
 // marker has appeared yet.
-import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
 import { readGzip } from "./gzip.ts";
 import type { Task } from "./registry.ts";
@@ -125,7 +124,7 @@ export type View = {
 
 export function openView(task: Task): View {
 	const index = task.gzipIndex;
-	if (index === undefined && task.logPath.endsWith(".gz")) return openLegacyGzip(task);
+	if (index === undefined && task.logPath.endsWith(".gz")) throw new Error("Compressed task log has no index");
 	const fd = openSync(task.logPath, "r");
 	try {
 		const size = fstatSync(fd).size;
@@ -211,15 +210,4 @@ function viewFor(
 		},
 		close,
 	};
-}
-
-/** /reload can leave a finished log from an older extension without an index. */
-function openLegacyGzip(task: Task): View {
-	const buffer = gunzipSync(readFileSync(task.logPath));
-	return viewFor(
-		task,
-		buffer.length,
-		(start, end) => Buffer.from(buffer.subarray(start, end)),
-		() => {},
-	);
 }

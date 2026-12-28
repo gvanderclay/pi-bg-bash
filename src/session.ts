@@ -11,7 +11,6 @@ import type { OutputState } from "./watch-events.ts";
 import type { Widget } from "./widget.ts";
 
 const KEY = Symbol.for("pi-bg-bash.sessions");
-const LEGACY = Symbol.for("pi-bg-bash.registry");
 
 export type Registry = {
 	sessionId: string;
@@ -25,6 +24,10 @@ export type Registry = {
 	poller?: ReturnType<typeof setInterval>;
 	/** The fast log-limit check; separate from the poller so the limit barely overshoots. */
 	limitTimer?: ReturnType<typeof setInterval>;
+	/** The fast watch scanner while any watch is active. */
+	watchTimer?: ReturnType<typeof setInterval>;
+	/** One immediate delivery after a watch starts. */
+	watchKick?: ReturnType<typeof setTimeout>;
 	/** The current launch for each PID. Old tasks retain their own retired group. */
 	groups: Map<number, ProcessGroup>;
 	/** One gate per spawn under way; it opens once the spawn's pid is in `groups`. */
@@ -41,48 +44,17 @@ export type Registry = {
 	onExit?: (task: Task) => void;
 };
 
-/** A /reload from the PID-only registry must keep its recorded empty groups retired. */
-function upgradeGroups(registry: Registry): void {
-	const previous = registry as unknown as { groups?: Set<number>; emptyGroups?: Set<number> };
-	const groups = new Map<number, ProcessGroup>();
-	for (const pid of previous.groups ?? []) groups.set(pid, { pid, empty: previous.emptyGroups?.has(pid) ?? false });
-	for (const task of registry.tasks.values()) {
-		const { pid } = task;
-		task.group = groups.get(pid) ?? { pid, empty: previous.emptyGroups?.has(pid) ?? false };
-		groups.set(pid, task.group);
-	}
-	registry.groups = groups;
-}
-
 export function sessions(): Map<string, Registry> {
 	const holder = globalThis as unknown as Record<symbol, Map<string, Registry> | undefined>;
 	holder[KEY] ??= new Map();
 	return holder[KEY];
 }
 
-/** Adopt a pre-session-table registry only for its original owner. */
-function takeLegacy(sessionId: string): Registry | undefined {
-	const holder = globalThis as unknown as Record<symbol, Registry | undefined>;
-	const previous = holder[LEGACY];
-	if (!previous) return undefined;
-	const owner = previous.tasks.values().next().value?.ownerSessionId ?? previous.ctx?.sessionManager.getSessionId();
-	if (owner !== sessionId) return undefined;
-	delete holder[LEGACY];
-	previous.sessionId = sessionId;
-	if (!(previous.groups instanceof Map)) upgradeGroups(previous);
-	previous.launching ??= new Set();
-	previous.foreground ??= new Set();
-	return previous;
-}
-
 export function getRegistry(sessionId: string): Registry {
 	const all = sessions();
 	const current = all.get(sessionId);
-	if (current) {
-		if (!(current.groups instanceof Map)) upgradeGroups(current);
-		return current;
-	}
-	const registry: Registry = takeLegacy(sessionId) ?? {
+	if (current) return current;
+	const registry: Registry = {
 		sessionId,
 		tasks: new Map(),
 		nextId: 1,

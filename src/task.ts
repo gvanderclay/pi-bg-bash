@@ -6,7 +6,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { debugError } from "./debug.ts";
 import { removeHold, reserveHold } from "./holds.ts";
 import { killGroup, type ProcessGroup } from "./kill.ts";
-import { configuredCommand, sessionLogDir } from "./launch.ts";
+import { configuredCommand, sessionEnv, sessionLogDir } from "./launch.ts";
 import { adopt, forgetGroup, launchGroup, type Registry, type Task } from "./registry.ts";
 
 /** A log, id and nonce reserved for a command about to launch. */
@@ -127,20 +127,4 @@ async function discardLaunch(registry: Registry, group: ProcessGroup, logPath: s
 	} catch (error) {
 		debugError("discard-launch", error, { pid: group.pid, logPath });
 	}
-}
-
-/**
- * What Pi's `resolveSpawnContext` exports from the session, as far as `ctx`
- * reaches: id, session file, model provider and id, and the reasoning level.
- */
-function sessionEnv(ctx: ExtensionContext): Record<string, string> {
-	const env: Record<string, string> = { PI_SESSION_ID: ctx.sessionManager.getSessionId() };
-	const file = ctx.sessionManager.getSessionFile();
-	if (file) env.PI_SESSION_FILE = file;
-	if (ctx.model) {
-		env.PI_PROVIDER = ctx.model.provider;
-		env.PI_MODEL = ctx.model.id;
-	}
-	if (ctx.thinkingLevel) env.PI_REASONING_LEVEL = ctx.thinkingLevel;
-	return env;
 }

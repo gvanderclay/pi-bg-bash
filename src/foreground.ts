@@ -22,7 +22,7 @@ import {
 
 import { debug, debugError, taskFields } from "./debug.ts";
 import { killGroup, type ProcessGroup } from "./kill.ts";
-import { configuredCommand, SESSION_ENV_KEYS } from "./launch.ts";
+import { resolveShell, sessionEnv } from "./launch.ts";
 import { type ForegroundSlice, foregroundSlice, markerNeedle } from "./logview.ts";
 import { processPort } from "./port.ts";
 import { adopt, forgetGroup, launchGroup, makeTask, type Registry, release, reserve, type Task } from "./registry.ts";
@@ -91,24 +91,23 @@ type Run = {
 };
 
 /** The `exec` of one foreground call. `run.task` is set when the command was promoted. */
-function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
+function operations(registry: Registry, ctx: ExtensionContext, run: Run, originalCommand: string) {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
 			if (signal?.aborted) throw new Error("aborted");
 			const port = processPort();
 			const reservation = reserve(registry);
 			const { logPath, nonce } = reservation;
-			// Pi's environment as the delegate resolved it, PI_* variables included.
-			const sessionEnv: Record<string, string> = {};
-			for (const key of SESSION_ENV_KEYS) if (env?.[key] !== undefined) sessionEnv[key] = env[key];
 			let group: ProcessGroup;
 			try {
+				const settings = registry.pi?.getSettings();
 				group = await launchGroup(registry, {
-					...configuredCommand(registry.pi, command, env),
+					command,
 					cwd,
 					logPath,
 					nonce,
-					sessionEnv,
+					shell: resolveShell(settings?.shellPath, env),
+					sessionEnv: sessionEnv(ctx),
 				});
 			} catch (error) {
 				debugError("foreground-launch", error, { command });
@@ -117,7 +116,7 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run) {
 			}
 			const startedAt = Date.now();
 			const task = makeTask(reservation, {
-				command,
+				command: originalCommand,
 				cwd,
 				group,
 				startedAt,
@@ -364,7 +363,12 @@ export async function runForeground(
 	if (waitFor === "") throw new Error("waitFor must not be empty.");
 	const run: Run = { task: undefined, elapsedMs: 0, waitFor, matched: false };
 	const neverAppeared = `"${waitFor}" never appeared in the output.`;
-	const delegate = createBashToolDefinition(ctx.cwd, { operations: operations(registry, ctx, run) });
+	const settings = registry.pi?.getSettings();
+	const delegate = createBashToolDefinition(ctx.cwd, {
+		operations: operations(registry, ctx, run, params.command),
+		shellPath: settings?.shellPath,
+		commandPrefix: settings?.shellCommandPrefix,
+	});
 	let result: Awaited<ReturnType<typeof delegate.execute>>;
 	try {
 		result = await delegate.execute(toolCallId, piParams, signal, onUpdate, ctx);

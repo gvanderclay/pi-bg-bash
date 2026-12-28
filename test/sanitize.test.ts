@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 
+import { sanitize, streamSanitizer } from "../src/sanitize.ts";
 import { clock, procs } from "./behaviour.ts";
 import { gzipped, logText, session, start, text } from "./harness.ts";
 
@@ -20,6 +21,30 @@ const RAW =
 const CLEAN = "red\tcol\nclearedbell\n50%100%\nupxv\nlink";
 
 describe("agent-facing output is stripped", () => {
+	it("strips private-prefix CSI reports while keeping text after keypad modes", () => {
+		assert.equal(sanitize("\x1b[<35;59;1Mhello"), "hello");
+		assert.equal(sanitize("\x1b[>0;276;0c"), "");
+		assert.equal(sanitize("\x1b=35;59;1M"), "35;59;1M");
+	});
+
+	it("streams split private-prefix sequences and OSC terminators", () => {
+		const strip = streamSanitizer();
+		const chunks = ["\x1b[<35;", "59;1M", "mouse\x1b]0;title", "\x07ready"];
+		assert.equal(chunks.map((chunk) => strip(chunk)).join(""), "mouseready");
+	});
+
+	it("withholds long unfinished OSC and CSI sequences across chunks", () => {
+		assert.equal(streamSanitizer()(`\x1b]${`a`.repeat(300)}`), "");
+		const osc = streamSanitizer();
+		assert.equal(osc(`before\x1b]${`a`.repeat(300)}`), "before");
+		assert.equal(osc(`b`.repeat(300)), "");
+		assert.equal(osc("\x07after"), "after");
+		const csi = streamSanitizer();
+		assert.equal(csi(`left\x1b[${`1;`.repeat(300)}`), "left");
+		assert.equal(csi(`2`.repeat(300)), "");
+		assert.equal(csi("mright"), "right");
+	});
+
 	it("bash_output returns the output without escape codes or control characters, and the log keeps the raw bytes", async () => {
 		const s = session();
 		const id = await start(s, "job");

@@ -545,6 +545,10 @@ function clearRegistry(registry: Registry): void {
 	registry.poller = undefined;
 	if (registry.limitTimer !== undefined) clearInterval(registry.limitTimer);
 	registry.limitTimer = undefined;
+	if (registry.watchTimer !== undefined) clearInterval(registry.watchTimer);
+	registry.watchTimer = undefined;
+	if (registry.watchKick !== undefined) clearTimeout(registry.watchKick);
+	registry.watchKick = undefined;
 	// The port maps ESRCH and the macOS zombie-only-group EPERM to "gone".
 	for (const group of registry.groups.values()) if (!group.empty) processPort().signalGroup(group.pid, "SIGKILL");
 	registry.tasks.clear();

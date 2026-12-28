@@ -4,15 +4,22 @@
 // `sanitizeBinaryOutput(stripAnsi(text)).replace(/\r/g, "")`). Pi does not export
 // these helpers, so this is an own copy of `stripAnsi` (`utils/ansi.js`, derived
 // from the MIT-licensed `ansi-regex` and `strip-ansi` by Sindre Sorhus) and of
-// `sanitizeBinaryOutput` (`utils/shell.js`), as of Pi 0.99.2.
+// `sanitizeBinaryOutput` (`utils/shell.js`), as of Pi 1.12.0.
 
 // ansi-regex: OSC sequences (ESC ] ... up to the first ST, which is BEL, ESC \ or
 // 0x9c), then CSI and related: ESC or 8-bit CSI, optional intermediates and
-// parameters, a final byte.
+// parameters, a final byte. A private prefix (<, =, >) is accepted only right
+// after a real CSI introducer, so SGR mouse reports are stripped whole while
+// keypad modes such as ESC = keep the digits that follow.
 const ST = "(?:\\u0007|\\u001B\\u005C|\\u009C)";
-const OSC = `(?:\\u001B\\][\\s\\S]*?${ST})`;
-const CSI = "[\\u001B\\u009B][[\\]()#;?]*(?:\\d{1,4}(?:[;:]\\d{0,4})*)?[\\dA-PR-TZcf-nq-uy=><~]";
-const ANSI = new RegExp(`${OSC}|${CSI}`, "g");
+const OSC_START = "\\u001B\\]";
+const CSI_START = "(?:(?:\\u001B\\[|\\u009B)[<=>]|[\\u001B\\u009B][[\\]()#;?]*)(?:\\d{1,4}(?:[;:]\\d{0,4})*)?";
+const CSI_FINAL = "[\\dA-PR-TZcf-nq-uy=><~]";
+const ANSI = new RegExp(`(?:${OSC_START}[\\s\\S]*?${ST})|${CSI_START}${CSI_FINAL}`, "g");
+const ANSI_FINAL = /^[\dA-PR-TZcf-nq-uy=><~]$/;
+const ANSI_INTERMEDIATE = /^[[\]()#;?]$/;
+const ANSI_PRIVATE_PREFIX = /^[<=>]$/;
+const ANSI_PARAMETER = /^[\d;:]$/;
 
 /** Pi's `stripAnsi`. */
 function stripAnsi(value: string): string {
@@ -30,36 +37,54 @@ export function sanitize(text: string): string {
 	return sanitizeBinaryOutput(stripAnsi(text)).replace(/\r/g, "");
 }
 
-/** Match live output without buffering a potentially unbounded OSC title.
- * The decoder feeds whole Unicode characters, but any escape can span reads. */
-export function streamSanitizer(): (chunk: string) => string {
-	let state: "text" | "escape" | "csi" | "osc" | "osc-escape" | "intermediate" = "text";
-	function consumeOsc(char: string): void {
-		if (char === "\x07" || char === "\x9c" || (state === "osc-escape" && char === "\\")) state = "text";
-		else state = char === "\x1b" ? "osc-escape" : "osc";
-	}
-	function consume(char: string): void {
-		if (char === "\x1b") state = "escape";
-		else if (char === "\x9b" || (state === "escape" && char === "[")) state = "csi";
-		else if (state === "escape" && char === "]") state = "osc";
-		else if (state === "csi" && /[ -?]/.test(char)) return;
-		else if (/[ -/]/.test(char)) state = "intermediate";
-		else state = "text";
-	}
+type StreamState = "text" | "escape" | "csi-start" | "csi" | "osc" | "osc-escape";
+type StreamTransition = { state: StreamState; emit?: string; reprocess?: boolean };
 
+const STREAM_HANDLERS: Record<StreamState, (char: string) => StreamTransition> = {
+	text: (char: string) => {
+		if (char === "\x1b") return { state: "escape" };
+		if (char === "\x9b") return { state: "csi-start" };
+		return { state: "text", emit: char };
+	},
+	escape: (char: string) => {
+		if (char === "\x1b") return { state: "escape" };
+		if (char === "\x9b") return { state: "csi-start" };
+		if (char === "[") return { state: "csi-start" };
+		if (char === "]") return { state: "osc" };
+		return { state: "csi", reprocess: true };
+	},
+	"csi-start": (char: string) =>
+		ANSI_PRIVATE_PREFIX.test(char) ? { state: "csi" } : { state: "csi", reprocess: true },
+	csi: (char: string) => {
+		if (ANSI_PARAMETER.test(char) || ANSI_INTERMEDIATE.test(char)) return { state: "csi" };
+		if (ANSI_FINAL.test(char)) return { state: "text" };
+		return { state: "text", reprocess: true };
+	},
+	osc: (char: string) => {
+		if (char === "\x07" || char === "\x9c") return { state: "text" };
+		if (char === "\x1b") return { state: "osc-escape" };
+		return { state: "osc" };
+	},
+	"osc-escape": (char: string) => {
+		if (char === "\\" || char === "\x07" || char === "\x9c") return { state: "text" };
+		return { state: char === "\x1b" ? "osc-escape" : "osc" };
+	},
+};
+
+/** Match live output without buffering potentially unbounded escape sequences. */
+export function streamSanitizer(): (chunk: string) => string {
+	let state: StreamState = "text";
 	return (chunk: string): string => {
-		let start = 0;
 		let text = "";
-		for (let i = 0; i < chunk.length; i++) {
-			const char = chunk[i];
-			if (state === "text") {
-				if (char !== "\x1b" && char !== "\x9b") continue;
-				text += chunk.slice(start, i);
+		for (const char of chunk) {
+			let retry = true;
+			while (retry) {
+				const transition = STREAM_HANDLERS[state](char);
+				state = transition.state;
+				if (transition.emit !== undefined) text += transition.emit;
+				retry = transition.reprocess === true;
 			}
-			if (state === "osc" || state === "osc-escape") consumeOsc(char);
-			else consume(char);
-			start = i + 1;
 		}
-		return sanitizeBinaryOutput(text + chunk.slice(start)).replace(/\r/g, "");
+		return sanitizeBinaryOutput(text).replace(/\r/g, "");
 	};
 }

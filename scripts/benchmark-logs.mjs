@@ -1,12 +1,11 @@
 // node scripts/benchmark-logs.mjs
-// Compare successive bash_output pages from identical logs in the two gzip
-// formats. Time reads separately from compression. No time limit in CI.
+// Compare successive bash_output pages from identical synthetic logs as plain
+// files and indexed gzip. Time reads separately from compression. No time limit
+// in CI.
 import assert from "node:assert/strict";
-import { appendFileSync, createReadStream, createWriteStream, mkdtempSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
-import { createGzip } from "node:zlib";
 
 import { gzipLog } from "../src/logs.ts";
 import { readOutput } from "../src/output.ts";
@@ -25,8 +24,8 @@ function median(samples) {
 	return samples.toSorted((a, b) => a - b)[Math.floor(samples.length / 2)];
 }
 
-// Run each format in its own batch. Interleaving pages can charge the
-// indexed reader for garbage collection from a preceding full-log decode.
+// Run each format in its own batch. Interleaving pages can charge one format
+// for garbage collection from another.
 function readPages(source, count, samples) {
 	const task = { ...source, readPosition: 0 };
 	const pages = [];
@@ -50,34 +49,31 @@ async function benchmark(dir, size) {
 	for (let i = 0; i < size; i++) appendFileSync(logPath, mib);
 	appendFileSync(logPath, `\n__PI_BG_EXIT__:${task.nonce}:0\n`);
 	// Both readers use the same marker and the same page selection code.
-	const plain = readOutput(task, {});
+	const expected = readOutput(task, {});
 	task.readPosition = 0;
-	const legacyPath = `${logPath}.legacy.gz`;
+	const plainSize = statSync(logPath).size;
+	const pages = size === 1 ? 15 : 31;
+	const plain = [];
+	const plainPages = readPages(task, pages, plain);
+	assert.deepEqual(plainPages[0].result, expected);
 	const start = performance.now();
-	await pipeline(createReadStream(logPath), createGzip(), createWriteStream(legacyPath));
-	const written = performance.now();
 	await gzipLog(task);
 	const finished = performance.now();
 	assert.ok(task.gzipIndex);
-	const legacy = { ...task, logPath: legacyPath, gzipIndex: undefined };
-	const pages = size === 1 ? 15 : 31;
-	const old = [];
 	const indexed = [];
-	// Compare both orders. Every batch starts with three untimed warmup reads.
-	const baseline = readPages(legacy, pages, old);
-	assert.deepEqual(baseline[0].result, plain);
-	assert.deepEqual(readPages(task, pages, indexed), baseline);
-	assert.deepEqual(readPages(task, pages, indexed), readPages(legacy, pages, old));
-	const ratio = statSync(task.logPath).size / statSync(legacyPath).size;
+	const indexedPages = readPages(task, pages, indexed);
+	assert.deepEqual(indexedPages, plainPages);
+	assert.deepEqual(readPages(task, pages, indexed), plainPages);
+	const archiveSize = statSync(task.logPath).size;
 	return {
 		MiB: size,
-		"timed pages per format": old.length,
-		"old ms/page": median(old).toFixed(3),
+		"timed pages per format": plain.length,
+		"plain ms/page": median(plain).toFixed(3),
 		"indexed ms/page": median(indexed).toFixed(3),
-		speedup: `${(median(old) / median(indexed)).toFixed(1)}x`,
-		"archive size change": `${((ratio - 1) * 100).toFixed(1)}%`,
-		"old write ms": Math.round(written - start),
-		"indexed write ms": Math.round(finished - written),
+		"gzip cost": `${(median(indexed) / median(plain)).toFixed(2)}x`,
+		"archive size": `${(archiveSize / (1024 * 1024)).toFixed(2)} MiB`,
+		"compression ratio": `${(plainSize / archiveSize).toFixed(1)}x`,
+		"gzip write ms": Math.round(finished - start),
 	};
 }
 

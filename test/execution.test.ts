@@ -196,29 +196,6 @@ it("retires a reused group across live session boundaries", async () => {
 	assert.deepEqual(other.signals, ["SIGTERM"]);
 });
 
-it("hands an older single registry to its owner during reload", async () => {
-	const owner = session();
-	const id = await start(owner, "legacy");
-	const proc = procs.of(id);
-	sessions().delete(owner.id);
-	const globals = globalThis as unknown as Record<symbol, unknown>;
-	const key = Symbol.for("pi-bg-bash.registry");
-	globals[key] = owner.registry;
-	try {
-		const other = session();
-		assert.equal(other.registry.tasks.size, 0);
-		const reloaded = session({ id: owner.id });
-		assert.equal(reloaded.registry, owner.registry);
-		assert.equal(globals[key], undefined);
-		proc.exit(0);
-		await clock.until(() => reloaded.sent.length === 1);
-		assert.equal(owner.sent.length, 0);
-		assert.equal(other.sent.length, 0);
-	} finally {
-		delete globals[key];
-	}
-});
-
 it("a replacement in another session is safe during an old shutdown's grace period", async () => {
 	const a = session();
 	const first = procs.of(await start(a, "first"), a);

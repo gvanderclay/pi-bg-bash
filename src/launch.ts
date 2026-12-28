@@ -21,13 +21,19 @@ import {
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 
-import * as pi from "@earendil-works/pi-coding-agent";
+import {
+	type ExtensionAPI,
+	type ExtensionContext,
+	getAgentDir,
+	getShellConfig,
+	SHELL_COMMAND_ENV_VAR,
+} from "@earendil-works/pi-coding-agent";
 
 import { debugError } from "./debug.ts";
 
 /**
- * The wrapper. `$1` is the command, `$2` the task's nonce, `$3` Pi's pid (unused
- * here; the watcher reads it), the rest the shell and its arguments. It runs the
+ * The wrapper. `$1` is the command, `$2` the task's nonce, `$3` the shell's
+ * command transport, and the rest the shell and its arguments. It runs the
  * command in that shell, then appends the marker line, which carries the nonce so
  * only this wrapper can write a valid one. The wrapper's own stderr is silenced,
  * so a job notice such as "Killed: 9" for a command that killed itself stays out of
@@ -36,8 +42,12 @@ import { debugError } from "./debug.ts";
  * that notice while the command's own `2>&3` is still in effect.
  */
 const WRAPPER = [
-	"cmd=$1; nonce=$2; shift 3; exec 3>&2 2>/dev/null",
-	'( "$@" "$cmd" 2>&3 3>&- ); code=$?',
+	"cmd=$1; nonce=$2; transport=$3; shift 3; exec 3>&2 2>/dev/null",
+	"case $transport in",
+	' stdin) ( printf \'%s\' "$cmd" | "$@" 2>&3 3>&- ); code=$? ;;',
+	` env) ( ${SHELL_COMMAND_ENV_VAR}=$cmd "$@" 2>&3 3>&- ); code=$? ;;`,
+	' *) ( "$@" "$cmd" 2>&3 3>&- ); code=$? ;;',
+	"esac",
 	'printf "\\n__PI_BG_EXIT__:%s:%s\\n" "$nonce" "$code"',
 ].join("\n");
 
@@ -96,58 +106,53 @@ export function ownerPid(dir: string): number | undefined {
 	}
 }
 
-export type Shell = { shell: string; args: string[]; env: NodeJS.ProcessEnv };
+export const SESSION_ENV_KEYS = ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL"];
 
-/**
- * The shell and environment Pi's own `bash` tool uses: `getShellConfig`, and
- * `getShellEnv` (Pi's bin dir at the front of PATH). An export a Pi version
- * lacks falls back: `getShellEnv` to `process.env` with `<agent dir>/bin`
- * prepended, `getShellConfig` (or a throw from it) to `sh -c`.
- */
-export function resolveShell(shellPath?: string): Shell {
-	const api = pi as unknown as Record<string, ((...args: never[]) => unknown) | undefined>;
-	let shell = "sh";
-	let args = ["-c"];
-	try {
-		const config = pi.getShellConfig(shellPath);
-		if (config !== undefined) ({ shell, args } = config);
-	} catch (error) {
-		if (shellPath) throw error; // Pi rejects an unavailable custom shell.
-		debugError("shell-config", error);
-		// keep sh -c
+export type Shell = {
+	shell: string;
+	args: string[];
+	transport: "argv" | "stdin" | "env";
+	env: NodeJS.ProcessEnv;
+};
+
+/** Pi's shell environment: `process.env` with `<agent dir>/bin` at the front of PATH. */
+export function shellEnv(): NodeJS.ProcessEnv {
+	const env = { ...process.env };
+	const bin = join(getAgentDir(), "bin");
+	const key = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+	const current = env[key] ?? "";
+	if (!current.split(delimiter).includes(bin)) env[key] = [bin, current].filter(Boolean).join(delimiter);
+	return env;
+}
+
+/** The shell and environment Pi's own `bash` tool uses. */
+export function resolveShell(shellPath?: string, env: NodeJS.ProcessEnv = shellEnv()): Shell {
+	const config = getShellConfig(shellPath);
+	return {
+		shell: config.shell,
+		args: config.args,
+		transport: config.commandTransport ?? "argv",
+		env,
+	};
+}
+
+/** Pi's per-session variables for the command, with inherited ones dropped. */
+export function sessionEnv(ctx: ExtensionContext): Record<string, string> {
+	const env: Record<string, string> = { PI_SESSION_ID: ctx.sessionManager.getSessionId() };
+	const file = ctx.sessionManager.getSessionFile();
+	if (file) env.PI_SESSION_FILE = file;
+	if (ctx.model) {
+		env.PI_PROVIDER = ctx.model.provider;
+		env.PI_MODEL = ctx.model.id;
 	}
-	let env: NodeJS.ProcessEnv | undefined;
-	try {
-		env = api.getShellEnv?.() as NodeJS.ProcessEnv | undefined;
-	} catch (error) {
-		debugError("shell-env", error);
-		// use the fallback
-	}
-	if (env === undefined) {
-		env = { ...process.env };
-		try {
-			const bin = join(api.getAgentDir?.() as string, "bin");
-			const key = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
-			const current = env[key] ?? "";
-			// As Pi's `getShellEnv`: the PATH is kept as written, empty entries included.
-			if (!current.split(delimiter).includes(bin)) env[key] = [bin, current].filter(Boolean).join(delimiter);
-		} catch (error) {
-			debugError("agent-dir", error);
-			// no agent dir: leave PATH alone
-		}
-	}
-	return { shell, args, env };
+	if (ctx.thinkingLevel) env.PI_REASONING_LEVEL = ctx.thinkingLevel;
+	return env;
 }
 
 /** Apply Pi's effective settings once to the command argument, never the wrapper or the display text. */
-export function configuredCommand(
-	api: pi.ExtensionAPI | undefined,
-	command: string,
-	env?: NodeJS.ProcessEnv,
-): { command: string; shell: Shell } {
+export function configuredCommand(api: ExtensionAPI | undefined, command: string): { command: string; shell: Shell } {
 	const { shellCommandPrefix, shellPath } = api?.getSettings() ?? {};
 	const shell = resolveShell(shellPath);
-	if (env) shell.env = env;
 	return { command: shellCommandPrefix ? `${shellCommandPrefix}\n${command}` : command, shell };
 }
 
@@ -167,9 +172,6 @@ export type LaunchOptions = {
 	sessionEnv?: Record<string, string>;
 };
 
-/** The variables Pi's `bash` tool sets from the session, and clears when it has none. */
-export const SESSION_ENV_KEYS = ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL"];
-
 /**
  * Start `command` detached in Pi's shell, writing its output and the marker
  * to the new file `logPath` (which must not exist). Resolves to the wrapper's pid once the process exists; rejects,
@@ -183,23 +185,19 @@ export async function launch(options: LaunchOptions): Promise<number> {
 		debugError("launch-cwd", error, { cwd });
 		throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`);
 	}
-	const { shell, args, env: base } = options.shell ?? resolveShell();
+	const { shell, args, transport, env: base } = options.shell ?? resolveShell();
 	const env = { ...base };
 	for (const key of SESSION_ENV_KEYS) delete env[key];
 	Object.assign(env, options.sessionEnv);
 	// Exclusive: a log that already exists belongs to an earlier run and must not be appended to.
 	const fd = openSync(logPath, "wx", 0o600);
 	try {
-		const child = spawn(
-			"sh",
-			["-c", WRAPPER, "pi-bg", command, nonce, String(options.piPid ?? process.pid), shell, ...args],
-			{
-				cwd,
-				env,
-				detached: true,
-				stdio: ["ignore", fd, fd],
-			},
-		);
+		const child = spawn("sh", ["-c", WRAPPER, "pi-bg", command, nonce, transport, shell, ...args], {
+			cwd,
+			env,
+			detached: true,
+			stdio: ["ignore", fd, fd],
+		});
 		if (options.onExit) child.once("exit", options.onExit);
 		await new Promise<void>((resolve, reject) => {
 			child.once("spawn", resolve);

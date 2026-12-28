@@ -10,7 +10,7 @@ import { createBashToolDefinition, type ExtensionAPI, type ExtensionContext } fr
 import { type TObject, Type } from "typebox";
 
 import { bgCommand } from "./bg.ts";
-import { rotateDebugLog } from "./debug.ts";
+import { debugError, rotateDebugLog } from "./debug.ts";
 import { declareUnlessReachable } from "./deferred.ts";
 import { checkTimeout, completionGuidance, foregroundRuns, runForeground } from "./foreground.ts";
 import { GRACE_MS } from "./kill.ts";
@@ -33,7 +33,15 @@ import { liveTasks } from "./session.ts";
 import { listingText, visibleTasks } from "./visibility.ts";
 import { DEFAULT_WAIT, MAX_WAIT, observeWaits, releaseUnseenWaits, WAIT_IDS, waitForTasks } from "./wait.ts";
 import { startWatch, validateContains, WATCH_LIMIT } from "./watch.ts";
-import { finishOutputRun, observeOutput, recordKill, resumeOutput, settleOutput, stopOutput } from "./watch-events.ts";
+import {
+	finishOutputRun,
+	observeOutput,
+	primeWatch,
+	recordKill,
+	resumeOutput,
+	settleOutput,
+	stopOutput,
+} from "./watch-events.ts";
 import { stopWidget } from "./widget.ts";
 
 const BACKGROUND_DESCRIPTION =
@@ -83,6 +91,21 @@ const TASK_FIELDS = {
 	ended_at_ms: Type.Optional(Type.Number({ description: "Epoch ms; absent while running" })),
 	runtime_ms: Type.Number(),
 };
+
+type WatchState = "active" | "stopped" | "ended" | "absent";
+
+function watchGuidance(state: WatchState): string {
+	switch (state) {
+		case "active":
+			return "Output is delivered automatically; no polling needed.";
+		case "stopped":
+			return "Watch stopped; read bash_output for the log.";
+		case "ended":
+			return "Read bash_output for the log.";
+		case "absent":
+			return "No output watch is active; read bash_output for the log.";
+	}
+}
 
 export default function (pi: ExtensionAPI): void {
 	let current: Registry | undefined;
@@ -199,21 +222,29 @@ export default function (pi: ExtensionAPI): void {
 			const task = registry.tasks.get(params.id);
 			if (task === undefined || task.ownerSessionId !== ctx.sessionManager.getSessionId())
 				throw new Error(`Unknown task id in this session: ${params.id}. bash_tasks lists tasks.`);
-			validateContains(params.contains);
 			refresh(registry, task);
 			if (params.action === "stop") {
 				if (params.contains !== undefined) throw new Error("contains applies only to start.");
 				stopOutput(registry, task);
+				ensurePoller(registry);
 			} else {
-				const active = [...registry.tasks.values()].filter((entry) => entry.watch?.state === "active").length;
-				if (task.watch === undefined && active >= WATCH_LIMIT)
-					throw new Error(`At most ${WATCH_LIMIT} output watches may be active; stop one first.`);
-				startWatch(task, params.contains);
+				validateContains(params.contains);
+				const existing = task.watch !== undefined;
+				if (!existing) {
+					const active = [...registry.tasks.values()].filter((entry) => entry.watch?.state === "active").length;
+					if (active >= WATCH_LIMIT)
+						throw new Error(`At most ${WATCH_LIMIT} output watches may be active; stop one first.`);
+				}
+				const watch = startWatch(task, params.contains);
+				if (!existing && watch?.state === "active") primeWatch(registry, task);
+				ensurePoller(registry);
 			}
+			const watchState: WatchState =
+				task.watch?.state ?? (task.state !== "running" || task.marker !== undefined ? "ended" : "absent");
 			const data = {
 				task_id: task.id,
 				...stateData(task, task.marker?.code),
-				watch_state: task.watch?.state ?? (task.state !== "running" || task.marker !== undefined ? "ended" : "absent"),
+				watch_state: watchState,
 				skipped_bytes: task.watch?.skippedBytes ?? 0,
 				dropped_lines: task.watch?.droppedLines ?? 0,
 				oversized_lines: task.watch?.oversizedLines ?? 0,
@@ -223,7 +254,7 @@ export default function (pi: ExtensionAPI): void {
 				content: [
 					{
 						type: "text",
-						text: `Task ${task.id}: watch ${data.watch_state}; ${stateText(task, task.marker?.code)}. ${data.watch_state === "ended" ? "Read bash_output for the log." : "Output is delivered automatically; no polling needed."}`,
+						text: `Task ${task.id}: watch ${data.watch_state}; ${stateText(task, task.marker?.code)}. ${watchGuidance(watchState)}`,
 					},
 				],
 				details: undefined,
@@ -415,7 +446,11 @@ export default function (pi: ExtensionAPI): void {
 		if (registry.tasks.size > 0) updateFooter(registry);
 		declareUnlessReachable(pi, DEFERRED_TOOLS, ctx.model);
 		rotateDebugLog();
-		cleanupOldLogs(liveTasks());
+		try {
+			cleanupOldLogs(liveTasks());
+		} catch (error) {
+			debugError("cleanup", error);
+		}
 	});
 	// Tasks belong to the session: a reload keeps them (the new load takes them over), every other end kills them.
 	pi.on("session_shutdown", async (event, ctx) => {
