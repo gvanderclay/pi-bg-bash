@@ -10,6 +10,7 @@ import { createBashToolDefinition, type ExtensionAPI, type ExtensionContext } fr
 import { type TObject, Type } from "typebox";
 
 import { bgCommand } from "./bg.ts";
+import { recordKill } from "./completion.ts";
 import { debugError, rotateDebugLog } from "./debug.ts";
 import { declareUnlessReachable } from "./deferred.ts";
 import { checkTimeout, completionGuidance, foregroundRuns, runForeground } from "./foreground.ts";
@@ -23,30 +24,22 @@ import {
 	ensurePoller,
 	killTask,
 	type Registry,
+	reconcile,
 	refresh,
-	refreshedTasks,
-	startTask,
 	updateFooter,
 } from "./registry.ts";
 import { withTaskTimer } from "./render.ts";
 import { liveTasks } from "./session.ts";
+import { startTask } from "./task.ts";
 import { listingText, visibleTasks } from "./visibility.ts";
 import { DEFAULT_WAIT, MAX_WAIT, observeWaits, releaseUnseenWaits, WAIT_IDS, waitForTasks } from "./wait.ts";
-import { startWatch, validateContains, WATCH_LIMIT } from "./watch.ts";
-import {
-	finishOutputRun,
-	observeOutput,
-	primeWatch,
-	recordKill,
-	resumeOutput,
-	settleOutput,
-	stopOutput,
-} from "./watch-events.ts";
+import { startWatch, validateContains, WATCH_LIMIT, watchGaps } from "./watch.ts";
+import { finishOutputRun, observeOutput, primeWatch, resumeOutput, settleOutput, stopOutput } from "./watch-events.ts";
 import { stopWidget } from "./widget.ts";
 
 const BACKGROUND_DESCRIPTION =
 	"Set `background: true` for a command you expect to outlast a minute or two. " +
-	"It returns task_id immediately. Continue independent work while a live session reports exits, " +
+	"It returns task_id immediately. A live session reports exits, " +
 	"so do not sleep or poll `bash_output` to wait for it. " +
 	"Use bash_wait only when the next step depends on results or before a print/JSON run ends. " +
 	"For external waits such as CI, background one blocking command like `gh run watch <run-id> --exit-status` or `gh pr checks <number> --watch` " +
@@ -65,6 +58,7 @@ const TASK_ID = Type.String({ description: "Task id from bash in this session" }
 
 const STATE_FIELDS = {
 	task_id: Type.String(),
+	group_stuck: Type.Optional(Type.Boolean({ description: "Process group survived SIGKILL; retry bash_kill" })),
 	state: Type.Union([
 		Type.Literal("running"),
 		Type.Literal("exited"),
@@ -222,7 +216,7 @@ export default function (pi: ExtensionAPI): void {
 			const task = registry.tasks.get(params.id);
 			if (task === undefined || task.ownerSessionId !== ctx.sessionManager.getSessionId())
 				throw new Error(`Unknown task id in this session: ${params.id}. bash_tasks lists tasks.`);
-			refresh(registry, task);
+			await reconcile(registry, [task]);
 			if (params.action === "stop") {
 				if (params.contains !== undefined) throw new Error("contains applies only to start.");
 				stopOutput(registry, task);
@@ -231,7 +225,7 @@ export default function (pi: ExtensionAPI): void {
 				validateContains(params.contains);
 				const existing = task.watch !== undefined;
 				if (!existing) {
-					const active = [...registry.tasks.values()].filter((entry) => entry.watch?.state === "active").length;
+					const active = [...registry.running].filter((entry) => entry.watch?.state === "active").length;
 					if (active >= WATCH_LIMIT)
 						throw new Error(`At most ${WATCH_LIMIT} output watches may be active; stop one first.`);
 				}
@@ -241,6 +235,9 @@ export default function (pi: ExtensionAPI): void {
 			}
 			const watchState: WatchState =
 				task.watch?.state ?? (task.state !== "running" || task.marker !== undefined ? "ended" : "absent");
+			const watch = task.watch;
+			const gaps =
+				watch && (watch.skippedBytes || watch.droppedLines || watch.oversizedLines) ? ` ${watchGaps(watch)}.` : "";
 			const data = {
 				task_id: task.id,
 				...stateData(task, task.marker?.code),
@@ -254,7 +251,7 @@ export default function (pi: ExtensionAPI): void {
 				content: [
 					{
 						type: "text",
-						text: `Task ${task.id}: watch ${data.watch_state}; ${stateText(task, task.marker?.code)}. ${watchGuidance(watchState)}`,
+						text: `Task ${task.id}: watch ${data.watch_state}; ${stateText(task, task.marker?.code)}. ${watchGuidance(watchState)}${gaps}`,
 					},
 				],
 				details: undefined,
@@ -296,7 +293,7 @@ export default function (pi: ExtensionAPI): void {
 			const registry = bind(ctx);
 			const task = registry.tasks.get(params.id);
 			if (task === undefined) throw new Error(`Unknown task id: ${params.id}. bash_tasks lists this session's tasks.`);
-			refresh(registry, task);
+			await reconcile(registry, [task]);
 			const read = await readToolOutput(task, params, signal);
 			if (task.marker) refresh(registry, task);
 			return { structuredContent: read.data, content: [{ type: "text", text: read.text }], details: undefined };
@@ -352,7 +349,9 @@ export default function (pi: ExtensionAPI): void {
 		}),
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 		async execute(_id, params, _signal, _onUpdate, ctx) {
-			const result = visibleTasks(refreshedTasks(bind(ctx)), params.all);
+			const registry = bind(ctx);
+			await reconcile(registry, registry.running);
+			const result = visibleTasks(registry.tasks.values(), params.all);
 			return {
 				structuredContent: { tasks: result.tasks.map(taskData), hidden_count: result.hidden },
 				content: [{ type: "text", text: listingText(result) }],

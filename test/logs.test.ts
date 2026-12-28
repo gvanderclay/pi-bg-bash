@@ -19,10 +19,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { ownerPid } from "../src/launch.ts";
-import { cleanupOldLogs } from "../src/logs.ts";
+import { cleanupOldLogs, gzipLog } from "../src/logs.ts";
 import { openView } from "../src/logview.ts";
 import { processPort, setProcessPort } from "../src/port.ts";
-import { POLL_MS } from "../src/registry.ts";
 import { clock, finished, out, procs, seq, seqLines } from "./behaviour.ts";
 import { getRegistry, gzipped, type Session, session, start, stateHome, text } from "./harness.ts";
 
@@ -263,6 +262,34 @@ describe("the log limit marker", () => {
 		return id;
 	}
 
+	it("limits writes by a foreground child and removes its temporary log when empty", async () => {
+		const s = session();
+		const result = s.toolCall("bash", { command: "server &" });
+		await clock.until(() => procs.all.length === 1);
+		const proc = procs.all[0];
+		proc.exit(0, { event: true, child: true });
+		await clock.settle(result);
+		assert.equal(existsSync(proc.logPath), true);
+		proc.write("x".repeat(2048));
+		await clock.advance(1000);
+		assert.deepEqual(proc.signals, ["SIGKILL"]);
+		assert.equal(existsSync(proc.logPath), false);
+		assert.equal(s.sent.length, 0);
+	});
+
+	it("enforces the limit on a child after its parent exits without changing the outcome", async () => {
+		const s = session();
+		const id = await start(s, "server &");
+		const proc = procs.of(id);
+		proc.exit(7, { event: true, child: true });
+		await clock.tick(2);
+		proc.write("x".repeat(4096));
+		await clock.advance(1500);
+		assert.deepEqual(proc.signals, ["SIGKILL"]);
+		assert.match(text(await out(s, { id })), /exited \(code 7\)/);
+		assert.equal(s.sent.length, 1);
+	});
+
 	it("hides the limit marker from bash_output and from the completion message", async () => {
 		const s = session();
 		const id = await overLimit(s);
@@ -453,18 +480,21 @@ describe("gzip timing", () => {
 		assert.doesNotMatch([...before, ...after].join("\n"), /__PI_BG_EXIT__/);
 	});
 
-	it("leaves no partial .gz when the gzip write fails, and keeps the plain log", async () => {
-		const s = session();
-		const id = await start(s, "job");
-		mkdirSync(gzPath(s, id), { recursive: true }); // a directory in the .gz's place makes the gzip write fail
-		procs.of(id).write("done\n");
-		procs.of(id).exit(0);
-		await clock.until(() => s.sent.length > 0);
-		await clock.until(() => !existsSync(gzPath(s, id)), 3 * POLL_MS); // the async gzip fails
-		assert.equal(existsSync(plainPath(s, id)), true);
-		assert.equal(existsSync(gzPath(s, id)), false);
-		assert.equal(getRegistry().tasks.get(id)!.logPath, plainPath(s, id));
-	});
+	for (const directory of [false, true]) {
+		it(`preserves a conflicting archive ${directory ? "directory" : "file"} and the original log`, async () => {
+			const s = session();
+			const id = await start(s, "job");
+			const dest = gzPath(s, id);
+			if (directory) mkdirSync(dest);
+			const other = directory ? join(dest, "other") : dest;
+			writeFileSync(other, "not ours");
+			procs.of(id).write("done\n");
+			procs.of(id).exit(0);
+			await assert.rejects(gzipLog(s.registry.tasks.get(id)!));
+			assert.equal(readFileSync(other, "utf8"), "not ours");
+			assert.match(text(await out(s, { id })), /done/);
+		});
+	}
 });
 
 describe("cleanup across processes", () => {

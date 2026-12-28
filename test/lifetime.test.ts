@@ -113,6 +113,19 @@ for (const reason of ["quit", "new", "resume", "fork"] as const) {
 			assert.deepEqual(empty.signals, []);
 		});
 
+		it("kills a child left by a completed foreground call", async () => {
+			const s = session();
+			const call = s.toolCall("bash", { command: "server &" });
+			await clock.until(() => procs.all.length > 0);
+			const proc = procs.all[0];
+			proc.exit(0, { child: true });
+			await clock.settle(call);
+			assert.equal(proc.groupAlive(), true);
+			assert.equal(text(await s.toolCall("bash_tasks", {})), "No background tasks.");
+			await clock.settle(s.shutdown(reason));
+			assert.equal(proc.groupAlive(), false);
+		});
+
 		it("kills a foreground command still in flight", async () => {
 			const s = session();
 			const call = s.toolCall("bash", { command: "slow-build" }).catch((error: Error) => error);

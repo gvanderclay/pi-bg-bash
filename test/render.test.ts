@@ -15,11 +15,16 @@ beforeEach(() => {
 });
 
 /** The bash row's result as plain lines, drawn by the tool's renderer with the context fields it reads. */
-function rowLines(s: Session, text: string, context: { toolCallId: string; state: object; invalidate: () => void }) {
+function rowLines(
+	s: Session,
+	text: string,
+	context: { toolCallId: string; state: object; invalidate: () => void },
+	isPartial = false,
+) {
 	const renderResult = s.tool("bash").renderResult;
 	assert.ok(renderResult);
 	const result = { content: [{ type: "text", text }], details: undefined };
-	return renderResult(result, { expanded: false, isPartial: false }, theme, { durationMs: 1200, ...context } as never)
+	return renderResult(result, { expanded: false, isPartial }, theme, { durationMs: 1200, ...context } as never)
 		.render(80)
 		.map((line) => stripTerminalSequences(line).trim())
 		.filter(Boolean);
@@ -45,6 +50,23 @@ it("a background call's row shows when the task started instead of Pi's Took, an
 	assert.match(lines().at(-1) ?? "", /^Exited \(code 0\) after 1m \ds$/);
 	await clock.advance(5_000);
 	assert.equal(invalidations, 1, "one redraw, when the task ends");
+});
+
+it("promotion stops the partial row clock and redraws only once at exit", async () => {
+	const s = session();
+	let draws = 0;
+	const context = { toolCallId: "call-1", state: { startedAt: Date.now() }, invalidate: () => draws++ };
+	const call = s.toolCall("bash", { command: "server", waitFor: "ready" });
+	await clock.until(() => procs.all.length === 1);
+	assert.match(rowLines(s, "starting", context, true).join("\n"), /Elapsed/);
+	procs.all[0].write("ready\n");
+	const result = await clock.settle(call);
+	assert.match(rowLines(s, result.content[0].text, context).join("\n"), /Running since/);
+	await clock.advance(2000);
+	assert.equal(draws, 0);
+	procs.all[0].exit(0, { event: true });
+	await clock.advance(4000);
+	assert.equal(draws, 1);
 });
 
 it("a row whose call started no task keeps Pi's own rendering", () => {

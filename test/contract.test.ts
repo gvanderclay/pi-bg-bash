@@ -632,6 +632,16 @@ describe("session lifetime", () => {
 		await foreground;
 	});
 
+	it("a session switch stops a real child left by an already returned foreground call", async () => {
+		const s = session();
+		const childFile = scratch("foreground-left");
+		await s.toolCall("bash", { command: `sleep 63 & echo $! > ${childFile}` });
+		const pid = Number(await fileHas(childFile));
+		assert.equal(alive(pid), true);
+		await s.shutdown("new");
+		await waitFor(() => !alive(pid), "foreground child to exit");
+	});
+
 	it("a reload leaves a real task running", async () => {
 		const s = session();
 		const id = await start(s, "sleep 66");

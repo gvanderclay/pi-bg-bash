@@ -2,9 +2,14 @@
 // never parsed from command output. Terminal candidates commit only at normal run end.
 import { randomBytes } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { retryCompletions } from "./completion.ts";
+import {
+	completionPending,
+	finishCompletions,
+	observeCompletions,
+	rearmCompletions,
+	retryCompletions,
+} from "./completion.ts";
 import { debugError } from "./debug.ts";
-import { completeHold } from "./holds.ts";
 import type { Registry, Task } from "./registry.ts";
 import {
 	closeWatch,
@@ -31,6 +36,7 @@ export type OutputState = {
 	outstanding?: Batch;
 	candidates: Set<string>;
 	paused: boolean;
+	retryPause?: boolean;
 	nextWatch: number;
 	nextDelivery: number;
 	/** Only sends predating agent_end are known drained/cleared at settlement. */
@@ -45,7 +51,7 @@ export function outputState(registry: Registry): OutputState {
 
 /** Fair bounded scanner; one task failure cannot prevent another's events. */
 export function pumpOutput(registry: Registry, budget = WATCH_TICK_BYTES): void {
-	const tasks = [...registry.tasks.values()].filter((task) => task.watch?.state === "active");
+	const tasks = [...registry.running].filter((task) => task.watch?.state === "active");
 	const state = outputState(registry);
 	if (budget > 0) {
 		let remaining = budget;
@@ -126,7 +132,7 @@ export function deliverOutput(registry: Registry): void {
 	const state = outputState(registry);
 	if (state.paused || registry.pi === undefined) return;
 	if (state.outstanding === undefined) {
-		const tasks = [...registry.tasks.values()];
+		const tasks = [...registry.running];
 		for (let n = 0; n < tasks.length; n++) {
 			const index = (state.nextDelivery + n) % tasks.length;
 			const batch = buildBatch(tasks[index]);
@@ -169,75 +175,42 @@ function messageTokens(messages: readonly Message[]): Set<string> {
 	return tokens;
 }
 
-function sawKill(task: Task, results: Set<string | undefined>): boolean {
-	if (task.killCallId !== undefined && results.has(task.killCallId)) return true;
-	for (const id of task.priorKillCalls ?? []) if (results.has(id)) return true;
-	return false;
-}
-
-function needsObservation(task: Task): boolean {
-	if (task.completion !== undefined) return true;
-	if (task.terminalSeen) return !task.terminalObserved;
-	return task.killCallId !== undefined || (task.priorKillCalls?.size ?? 0) > 0;
-}
-
 /** Observation only: the actual request is never transformed. */
 export function observeOutput(registry: Registry, messages: readonly Message[]): void {
 	const state = outputState(registry);
-	if (state.outstanding === undefined && ![...registry.tasks.values()].some(needsObservation)) return;
+	if (state.outstanding === undefined && !registry.pending.size) return;
 	const tokens = messageTokens(messages);
 	const results = new Set(messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId));
 	if (state.outstanding !== undefined && tokens.has(state.outstanding.token)) state.outstanding = undefined;
-	for (const task of registry.tasks.values()) {
-		if (!needsObservation(task)) continue;
-		if (tokens.has(task.terminalToken) || sawKill(task, results)) {
-			task.terminalSeen = true;
-			// Once in context, never replay it even after an abort; release the cached text.
-			task.completion = undefined;
-			state.candidates.add(task.terminalToken);
-		}
-	}
+	observeCompletions(registry, tokens, results);
 }
 
 export function finishOutputRun(registry: Registry, messages: readonly Message[], aborted: boolean): void {
 	const state = outputState(registry);
 	const last = messages.findLast((message) => message.role === "assistant");
 	const failed = aborted || last?.stopReason === "aborted" || last?.stopReason === "error";
-	if (failed) state.paused = true;
+	// Pi can continue after a retryable error without another before_agent_start.
+	if (failed) {
+		state.retryPause = !aborted && last?.stopReason === "error" && (!state.paused || state.retryPause);
+		state.paused = true;
+	} else if (state.retryPause && last) {
+		state.retryPause = false;
+		state.paused = false;
+	}
 	state.rearmOutputToken = state.outstanding?.sent ? state.outstanding.token : undefined;
-	for (const task of registry.tasks.values()) {
-		if (task.completion !== undefined)
-			task.completion.rearm = task.notified && task.completion.sent && !task.completion.appended && !task.terminalSeen;
-	}
-	if (!failed && last !== undefined) commitCandidates(registry, state);
-	state.candidates.clear();
-}
-
-function commitCandidates(registry: Registry, state: OutputState): void {
-	for (const task of registry.tasks.values()) {
-		if (task.state === "running" || !state.candidates.has(task.terminalToken)) continue;
-		try {
-			if (task.holdId !== undefined) completeHold(task.ownerSessionId, task.holdId);
-			task.terminalObserved = true;
-			task.priorKillCalls = undefined;
-		} catch (error) {
-			debugError("hold-complete", error, { task: task.id });
-		}
-	}
+	finishCompletions(registry, state.candidates, !failed && last !== undefined);
 }
 
 /** Pi has drained or cleared pre-agent_end steers. Never infer this from pendingMessageCount. */
 export function settleOutput(registry: Registry, aborted = false): void {
 	const state = outputState(registry);
 	// Escape can land in before-settle, after the last agent_end already ran.
+	state.retryPause = false;
 	if (aborted) state.paused = true;
 	if (state.outstanding?.token === state.rearmOutputToken && state.outstanding !== undefined)
 		state.outstanding.sent = false;
 	state.rearmOutputToken = undefined;
-	for (const task of registry.tasks.values()) {
-		if (task.completion?.rearm && !task.terminalSeen) task.completion.sent = false;
-		if (task.completion !== undefined) task.completion.rearm = false;
-	}
+	rearmCompletions(registry);
 	if (state.outstanding !== undefined) {
 		try {
 			deliverOutput(registry);
@@ -251,20 +224,6 @@ export function settleOutput(registry: Registry, aborted = false): void {
 export function resumeOutput(registry: Registry, messageType: string, customType?: string): void {
 	if (messageType === "user" || (customType !== OUTPUT_MESSAGE_TYPE && customType !== "pi-bg-bash"))
 		outputState(registry).paused = false;
-}
-
-/** Nested results aren't in context. Observe the successful TOP-LEVEL codemode result. */
-export function recordKill(registry: Registry, task: Task, toolCallId: string, outcome: string): void {
-	finalizeOutput(registry, task);
-	// Agent-requested kills report through their tool result, never a later completion retry.
-	task.completion = undefined;
-	if (!["killed", "finished", "gone", "cleared"].includes(outcome)) return;
-	const id = toolCallId.split("/")[0];
-	if (task.holdId !== undefined && !task.terminalObserved && task.killCallId !== undefined && task.killCallId !== id) {
-		task.priorKillCalls ??= new Set();
-		task.priorKillCalls.add(task.killCallId);
-	}
-	task.killCallId = id;
 }
 
 /** Unaccepted retry batches are local buffered output, not queued notifications. */
@@ -288,11 +247,5 @@ export function stopOutput(registry: Registry, task: Task): void {
 }
 
 export function outputPending(registry: Registry): boolean {
-	if (registry.output?.paused) return false;
-	return (
-		outputState(registry).outstanding?.sent === false ||
-		[...registry.tasks.values()].some(
-			(task) => task.notified && !task.waiters && !task.terminalSeen && task.completion?.sent === false,
-		)
-	);
+	return !registry.output?.paused && (registry.output?.outstanding?.sent === false || completionPending(registry));
 }

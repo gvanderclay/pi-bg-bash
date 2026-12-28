@@ -39,9 +39,9 @@ export function declareUnlessReachable(
 	names: readonly string[],
 	model: ExtensionContext["model"],
 ): void {
-	const registered = new Set(pi.getAllTools().map((tool) => tool.name));
+	const registered = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));
 	const active = new Set(pi.getActiveTools());
-	const reach = (name: string): boolean => registered.has(name) && active.has(name);
+	const reach = (name: string): boolean => active.has(name) && registered.get(name)?.reachesTools !== undefined;
 	if (reach("codemode") || (reach("tool_search") && addsToolsInPlace(model))) return;
 	const declare = names.filter((name) => registered.has(name) && !active.has(name));
 	if (declare.length > 0) pi.setActiveTools([...active, ...declare]);

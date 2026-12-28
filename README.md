@@ -88,10 +88,11 @@ at once instead of waiting.
 - `bash_tasks()` lists all running tasks and the ten most recently finished
   jobs. Use `bash_tasks({ all: true })` for the full session history.
 - `bash_kill({ id })` stops a task and everything it started.
-- `bash_tasks`, `bash_wait` and `bash_kill` are deferred. Where `codemode` is active, or
+- `bash_tasks`, `bash_wait` and `bash_kill` are deferred. Where Pi’s `codemode` is active, or
   `tool_search` is active on a model Pi adds tools to in place (so loading one
   keeps the prompt cache), they stay out of every request and are reached by
-  name; otherwise they are declared with the others. `task_id` names
+  name; otherwise they are declared with the others. A replacement named
+  `codemode` or `tool_search` must advertise `reachesTools` to count. `task_id` names
   `bash_wait` and `bash_kill`, and an unknown-id error names `bash_tasks`.
 - In a codemode script these tools resolve to objects (see
   [Structured results](#structured-results)), and these tools carry
@@ -176,14 +177,18 @@ output subscriptions and `bash_output` cursors alone.
   `.log.gz` already exists. Once a completion window closes, settled logs
   with empty groups can compress even if delivery fails or pauses. Up to four
   compress at a time per session. Agent-stopped jobs keep their plain logs.
-  Each eligible log streams through `node:zlib` to `<id>.log.gz` (0600) and the plain file
-  is deleted. The archive is a standard gzip file made of independent 64 KiB
+  Each eligible log streams through `node:zlib` to a private temporary file.
+  The extension links the complete archive as `<id>.log.gz` (0600) before
+  deleting the plain log. If the filesystem refuses the link or the destination
+  exists, it keeps the plain log and leaves the destination alone. The archive is a standard gzip file made of independent 64 KiB
   blocks. The task keeps their compressed offsets in memory across `/reload`
   so `bash_output` and `/bg` can read a page or tail without inflating the
   entire log. A task is killed, with the message
   `killed (log limit passed)` and a
   `__PI_BG_LIMIT__` marker ending its log, once its log passes 100 MiB; the size
-  is checked four times a second, so a runaway is stopped just past the limit.
+  is checked four times a second. This is a sampled limit, not a hard cap.
+  If a child keeps writing after the command exits, the same limit stops the
+  remaining group without changing the recorded exit or sending a second report.
   `PI_BG_BASH_LOG_LIMIT_BYTES` lowers the limit for the contract test. At
   `session_start`, logs and emptied session directories older than 7 days are
   removed — never a running task's log or a directory owned by a live Pi, and
@@ -196,24 +201,29 @@ output subscriptions and `bash_output` cursors alone.
   stops the new group, removes its unused log and refunds a provisional
   hold. Once the task has detached it survives cancellation of that turn.
 - Each live session owns its task registry, foreground calls, footer,
-  notification queues, one 2 s poller, a 250 ms stat-only log-limit check and a
+  notification queues, one 2 s poller, a 250 ms log-limit and leftover check and a
   250 ms watch scanner while watches are active.
   A task ends when its marker appears, or when its PID is gone with no
   marker (exit unknown). A log that is missing also means exit unknown.
   Any other read error is retried on later ticks; once the pid is dead and five
   reads in a row have failed, the exit is unknown too. A single failure never
   hides a real exit. One task's failure, a stale footer context or a throwing
-  `sendMessage` never stops the poller; a message that failed to send is
-  retried on a later tick. A task is registered only after its spawn resolves.
+  `sendMessage` never stops the poller. A synchronous throw schedules a retry.
+  Pi's `sendMessage` returns no acknowledgement for asynchronous failures.
+  Only seeing a notification in request context confirms delivery. A task is registered only after its spawn resolves.
   Reading, listing, waiting and killing reconcile the same state before reporting it.
   The first terminal observation freezes the outcome and runtime.
 - The wrapper's exit event prompts an immediate check of the log and
-  process group. The 2 s poller reconciles lost events and transient read
-  failures. Runtime stops at settlement, before any notification delay.
+  process group. Exit events, the fallback poller, reads, lists, waits and
+  watch subscriptions scan a backlog in
+  64 KiB steps plus marker lookahead, yielding between steps. The 2 s
+  poller reconciles lost events and transient read failures. Runtime stops at settlement, before any notification delay.
 - Ordinary exits share a fixed 250 ms window starting at the first observed
   exit in the session. A held task gets its own immediate message.
   A single result names the ID, command, outcome and runtime, with the last
-  20 lines of output capped at 4 KiB. A label identifies any cut. Invalid
+  20 lines of output capped at 4 KiB. Single and batched reports label
+  command output as data, not instructions. A cut tail explains how to
+  reread from the beginning with `offset: 0`. Invalid
   UTF-8 appears as replacement characters.
 - A batch lists each ID, outcome, runtime and command. Successful jobs
   keep one line plus any watch losses. Failed, killed and unknown outcomes
@@ -243,7 +253,7 @@ A call without `background` runs Pi's own `bash` (`createBashToolDefinition`'s
 `execute`, built per call for the session's cwd) over a custom `operations.exec`
 (`foreground.ts`). That `exec` launches the command through the same wrapper as
 a background task, with Pi's shell, environment and `PI_*` variables as the
-delegate resolved them, and feeds the log to `onData`. Every 50 ms it checks
+delegate resolved them, and feeds the log to `onData`. At wrapper exit and every 50 ms it checks
 for new data and drains that snapshot in slices of at most 128 KiB per
 command, yielding to the event loop between slices. Marker scanning looks
 ahead by at most one marker and holds back incomplete markers. A promotion
@@ -255,10 +265,14 @@ that is not above 0 or exceeds 2147483.647 s) are Pi's. A `timeout` or an abort 
 the turn, including one that lands while the process is being spawned, sends
 SIGKILL to the command's process group at once, as Pi's bash does; only
 `bash_kill` and `/bg` use SIGTERM, then SIGKILL after the grace period. A
-foreground command that ends leaves no task and no log, and its id is given back.
-After the exit marker the call keeps reading the log until it has been idle for
-100 ms (reset on new output), so a short-lived background child's last writes are
-kept, as Pi's bash keeps inherited-pipe output. A command that vanishes without an
+foreground command that ends leaves no task. Once its process group is empty,
+the call drains the remaining output without a timeout or extra delay, removes
+the temporary log and returns the reservation when possible. If a child remains,
+the call waits for 100 ms of quiet after the exit marker to capture late writes.
+If a timeout interrupts this grace, the error includes the shell's known exit
+code and says that the process group was still running. The session keeps
+supervising that group's log size and removes its temporary log when the group empties. Cleanup errors do not replace the command result.
+A command that vanishes without an
 exit marker ends the call with `Command terminated without an exit code`, its last
 output kept.
 
@@ -280,7 +294,8 @@ output kept.
   The text says how long the command had actually run.
 - **`waitFor`:** a plain substring (not a regex) matched against the stripped
   output as it arrives, including across two reads and inside a line that has
-  no newline yet. On a match the call is promoted through the same `promote()`,
+  no newline yet. A match ending in a newline does not need a subsequent write.
+  On a match the call is promoted through the same `promote()`,
   at once, even with an explicit `timeout`, and answers `"<text>" appeared after
   N s; the command keeps running as background task <id>. ... Output so far: ...`. An explicit `timeout` then
   becomes the task's deadline (`startedAt` plus `timeout`, as for
@@ -311,7 +326,7 @@ output kept.
   a widget below the editor shows
   "(ctrl+shift+b to background)", so fast commands never flash it. The moment
   the command's exit marker is seen the hint timer is cancelled and a shown
-  hint is cleared, before the 100 ms late-output grace; it is also cleared when
+  hint is cleared, before any late-output grace; it is also cleared when
   the command is promoted, aborted, or times out. No widget is set when there is
   no UI. The show and clear are best-effort: a stale context's `hasUI`/`ui`
   getters throwing is ignored, and the call still ends.
@@ -435,7 +450,9 @@ for (const task of result.completed) {
 a matching `structuredContent`, so a codemode script gets an object; the model
 still reads the text. A task is described by `task_id`, `state` (`running`,
 `exited`, `killed` or `exit-unknown`), `exit_code` only when `exited` and
-`reason` only when `killed`, the same state the text reports.
+`reason` only when `killed`, the same state the text reports. If the process
+group survived SIGKILL, `group_stuck: true` and a warning in the text
+indicate that cleanup is still needed. Retry `bash_kill` for that ID.
 
 - `bash_output` returns the state fields plus `output` (the text after
   filtering), `truncated` (the page was capped or `latest` skipped some),
@@ -489,10 +506,11 @@ the subscription cannot launch, adopt or kill processes, or read arbitrary paths
   JSON-string-framed record includes `task_id`, `seq`, `from_byte`, `to_byte`,
   `text` and `partial`. Byte offsets use the marker-removed raw log. Repeated
   equal lines are separate events; consumers deduplicate their own workflow actions.
-- While watches are active their scanner runs every 250 ms, reads at most 64 KiB
-  per watch and 32 KiB total per tick, round-robin, and a newly started watch is
-  scanned at once. The 2 s poller adds no watch scan budget, so four ticks keep
-  the same 256 KiB per two seconds. Lines over 16 KiB raw or stripped are
+- While watches are active the scanner processes up to 32 KiB of new output
+  every 250 ms, round-robin (256 KiB per eight ticks). A new watch gets an
+  immediate scan. The tool text includes any nonzero gap counts. Marker detection
+  can read ahead by a marker and makes a separate pass over the scanned range;
+  the final scan processes up to 64 KiB per watch. Lines over 16 KiB raw or stripped are
   discarded through their LF. Pending output
   is capped at 32 records and 32 KiB of JSON per watch, and each message at 32 KiB,
   including its header. A record whose escaped JSON cannot fit is discarded.
@@ -503,8 +521,9 @@ the subscription cannot launch, adopt or kill processes, or read arbitrary paths
   Delivery is bounded, not lossless. Recheck current external state after a gap;
   do not infer that an omitted event succeeded. No output notification moves
   `bash_output`'s read position.
-- An aborted or failed run pauses unsolicited output and completion delivery.
-  A user run or a message from another extension resumes it. A task keeps
+- A failed attempt pauses unsolicited output and completion delivery. A successful
+  automatic retry resumes it. After an abort or exhausted retries, only a user run
+  or a message from another extension resumes it. A task keeps
   its own token across reloads, failed sends and batch retries. A cleared
   steer can retry only its unseen results. Earlier parts already appended
   to the transcript stay there.
@@ -668,14 +687,13 @@ Tasks belong to the session that started them.
 - **`/reload` keeps them.** Pi loads extensions with `moduleCache: false`, so a
   reload runs a fresh copy of the extension. It finds the `globalThis` registry,
   refreshes its `pi` reference and replaces the poller, so one poller runs and
-  completions go through the newest registration, once. A foreground command in
-  flight is left running too, and is still in `foregroundRuns()` (kept in the
-  registry, not in module state), waiting normally unless a `waitFor` match or
-  the user's shortcut deliberately promotes it.
+  completions go through the newest registration, once. Pi 1.12 refuses a
+  normal reload while an agent run is in progress.
 - **`quit`, `new`, `resume` and `fork` kill everything** (`session_shutdown`,
   awaited by Pi): the group kill (SIGTERM, grace, SIGKILL) on every task's group,
   finished ones too since a `server &` outlives its command, on every foreground
-  command in flight, and on a spawn still under way, once it resolves. The
+  command in flight, on children of completed foreground commands and on a
+  spawn still under way, once it resolves. The
   tasks are then forgotten and their completion is never reported, since the
   session that wanted it is over.
 - **A crash or hard kill of Pi** is caught by a separate watcher, its own `sh`

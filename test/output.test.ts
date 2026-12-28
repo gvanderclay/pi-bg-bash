@@ -172,7 +172,9 @@ describe("bash_output", () => {
 		const id = await finished(s, seq(1, 30));
 		assert.match(
 			s.sent[0].message.content,
-			new RegExp(`Last output, cut to the last 20 lines or 4 KiB; \`bash_output ${id}\` reads it all:\n11\n[^]*\n30$`),
+			new RegExp(
+				`Last output, cut to the last 20 lines or 4 KiB; \`bash_output\\(\\{ id: "${id}", offset: 0 \\}\\)\` starts at the beginning:\n11\n[^]*\n30$`,
+			),
 		);
 	});
 

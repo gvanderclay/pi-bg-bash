@@ -1,7 +1,8 @@
 // Behaviour tests: fake processes and fake time only.
 import assert from "node:assert/strict";
-import { rmSync, truncateSync } from "node:fs";
-import { describe, it } from "node:test";
+import fs, { rmSync, truncateSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { describe, it, mock } from "node:test";
 import { closeWatch, scanWatch, WATCH_PENDING_BYTES, WATCH_PENDING_LINES } from "../src/watch.ts";
 import { outputState } from "../src/watch-events.ts";
 import { observe } from "./agent.ts";
@@ -94,6 +95,25 @@ describe("native output subscription", () => {
 		assert.equal(outputs(s).length, 0);
 		assert.equal(s.sent.at(-1)!.message.customType, "pi-bg-bash");
 		assert.match(s.sent.at(-1)!.message.content, /1 event lines/);
+	});
+
+	it("does not synchronously read an entire burst to deliver the first watched line", async () => {
+		const s = session();
+		const id = await start(s, "watcher");
+		await s.toolCall("bash_watch", { id });
+		await clock.tickMs(1);
+		procs.of(id).write(`ready\n${"x".repeat(1024 * 1024)}`);
+		const reads = mock.method(fs, "readSync");
+		syncBuiltinESMExports();
+		try {
+			await clock.tickMs(249);
+			const bytes = reads.mock.calls.reduce((sum, call) => sum + Number(call.result), 0);
+			assert.ok(bytes < 128 * 1024, `first tick read ${bytes} bytes`);
+			assert.match(outputs(s)[0].message.content, /ready/);
+		} finally {
+			reads.mock.restore();
+			syncBuiltinESMExports();
+		}
 	});
 
 	it("services noisy watches fairly, bounds global new-byte scans and preserves invalid-byte offsets", async () => {
@@ -212,7 +232,7 @@ describe("native output subscription", () => {
 		const s = session();
 		const id = await start(s, "watcher");
 		procs.of(id).write("x".repeat(300_000));
-		await s.toolCall("bash_watch", { id });
+		assert.match(text(await s.toolCall("bash_watch", { id })), /skipped_bytes=[1-9]/);
 		await clock.tick(5);
 		procs.of(id).write("\nvalid\n");
 		await observe(s);

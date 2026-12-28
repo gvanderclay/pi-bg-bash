@@ -16,6 +16,9 @@ export type Registry = {
 	sessionId: string;
 	ending?: boolean;
 	tasks: Map<string, Task>;
+	running: Set<Task>;
+	pending: Set<Task>;
+	leftovers: Set<Task>;
 	nextId: number;
 	finishCount?: number;
 	widget?: Widget;
@@ -57,6 +60,9 @@ export function getRegistry(sessionId: string): Registry {
 	const registry: Registry = {
 		sessionId,
 		tasks: new Map(),
+		running: new Set(),
+		pending: new Set(),
+		leftovers: new Set(),
 		nextId: 1,
 		groups: new Map(),
 		launching: new Set(),

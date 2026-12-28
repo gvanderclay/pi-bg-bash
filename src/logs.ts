@@ -3,7 +3,8 @@
 // start. The size check runs on its own fast timer in the registry (about four
 // times a second) and again in the 2 s poller, so it records the kill reason
 // and sends the completion message through the same path as a deadline kill.
-import { appendFileSync, lstatSync, readdirSync, rmdirSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, linkSync, lstatSync, readdirSync, rmdirSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 
 import { debugError } from "./debug.ts";
@@ -99,20 +100,31 @@ export async function gzipLog(task: Task): Promise<void> {
 		// if the completion tail could not be read.
 		locateMarker(task);
 		const written = statSync(plain).mtimeMs;
-		task.gzipIndex = await writeGzip(plain, gz);
-		task.archivedWriteMs = written;
-	} catch (error) {
+		const temporary = `${gz}.${task.nonce}.tmp`;
+		const file = await open(temporary, "wx", 0o600);
 		try {
-			rmSync(gz, { force: true, recursive: true });
-		} catch (rmError) {
-			debugError("gzip-partial-rm", rmError, { log: gz });
-			// removing a partial `.gz` must never replace the gzip error
+			const index = await writeGzip(plain, file.createWriteStream());
+			// A hard link publishes the complete archive without replacing an existing path.
+			linkSync(temporary, gz);
+			task.gzipIndex = index;
+			task.archivedWriteMs = written;
+		} finally {
+			removeTemporary(temporary);
 		}
+	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
 		throw error;
 	}
 	task.logPath = gz;
 	unlinkSync(plain);
+}
+
+export function removeTemporary(path: string): void {
+	try {
+		rmSync(path, { force: true });
+	} catch (error) {
+		debugError("temporary-rm", error, { path });
+	}
 }
 
 /** A path's modification time, or `undefined` when it cannot be read. */

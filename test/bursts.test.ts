@@ -51,6 +51,32 @@ it("a completed burst takes precedence over an earlier waitFor match, retaining 
 	assert.equal(s.registry.tasks.size, 0);
 });
 
+for (const name of ["bash_watch", "bash_output", "bash_tasks"]) {
+	it(`${name} yields when reconciling a large unread exit before the poller`, async () => {
+		const { s, task, proc } = await fixture();
+		proc.write("a".repeat(1024 * 1024));
+		proc.exit(7);
+		let done = false;
+		const result = s.toolCall(name, name === "bash_tasks" ? {} : { id: task.id }).finally(() => (done = true));
+		await new Promise<void>((resume) => setImmediate(resume));
+		assert.equal(done, false);
+		assert.match(text(await result), /exited \(code 7\)/);
+	});
+}
+
+it("a large background exit yields before completing and preserves the interior marker boundary", async () => {
+	const { s, task, proc } = await fixture();
+	proc.write("a".repeat(1024 * 1024 - 1));
+	proc.exit(7, { event: true, child: true });
+	proc.write("late\n");
+	await clock.tickMs(250);
+	assert.equal(s.sent.length, 0);
+	await clock.until(() => s.sent.length > 0);
+	assert.match(s.sent[0].message.content, /exited \(code 7\)/);
+	const result = await s.toolCall("bash_output", { id: task.id, offset: 1024 * 1024 - 1 });
+	assert.equal(text(result).split("\n")[1], "late");
+});
+
 it("the marker beginning on the last chunk byte remains hidden if the rest arrives later", async () => {
 	const s = session();
 	const call = s.toolCall("bash", { command: "split" });

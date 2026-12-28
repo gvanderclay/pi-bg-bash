@@ -96,6 +96,7 @@ export function session(
 		hasUI?: boolean;
 		/** Other extensions' tools, such as `codemode` or `tool_search`, registered and active from the start. */
 		builtins?: string[];
+		reachesTools?: boolean;
 		model?: unknown;
 	} = {},
 ) {
@@ -144,7 +145,13 @@ export function session(
 			if (tool.exposure === undefined || tool.exposure === "direct" || tool.exposure === "model-only")
 				active.add(tool.name);
 		},
-		getAllTools: () => [...(options.builtins ?? []), ...Object.keys(tools)].map((name) => ({ name })),
+		getAllTools: () => [
+			...(options.builtins ?? []).map((name) => ({
+				name,
+				reachesTools: options.reachesTools === false ? undefined : () => [],
+			})),
+			...Object.keys(tools).map((name) => ({ name })),
+		],
 		getActiveTools: () => [...active],
 		setActiveTools: (names: string[]) => {
 			active = new Set(names);
@@ -343,7 +350,7 @@ export type FakeProc = {
 	cwd: string;
 	logPath: string;
 	nonce: string;
-	sessionEnv: Record<string, string> | undefined;
+	sessionEnv: NodeJS.ProcessEnv | undefined;
 	/** Every signal the group received (probes with signal 0 are not recorded). */
 	signals: string[];
 	/** The command traps SIGTERM: the wrapper dies of it, but the command lingers in the group. */
@@ -415,7 +422,7 @@ export function fakeProcesses(): FakeProcesses {
 				cwd: options.cwd,
 				logPath: options.logPath,
 				nonce: options.nonce,
-				sessionEnv: options.sessionEnv,
+				sessionEnv: options.sessionEnv ?? options.shell?.env,
 				signals: [],
 				ignoresTerm: false,
 				unkillable: false,

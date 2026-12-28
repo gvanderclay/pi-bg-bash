@@ -1,6 +1,7 @@
 // Settlement, delivery and observation are independent. A task's token stays
 // with it if a retry is grouped with different neighbours after a queue clear.
 import { debugError } from "./debug.ts";
+import { completeHold } from "./holds.ts";
 import { archive } from "./logs.ts";
 import { completionParts, MESSAGE_TYPE } from "./notify.ts";
 import type { Registry, Task } from "./registry.ts";
@@ -93,11 +94,12 @@ function offer(registry: Registry, task: Task): void {
 export function queueCompletion(registry: Registry, task: Task): void {
 	if (registry.ending || task.notified || task.terminalSeen || task.completion) return;
 	task.completion = { sent: false };
+	registry.pending.add(task);
 	offer(registry, task);
 }
 
 /** Recovery runs only after a known drain, a rejected send, or intentional resume. */
-export function retryCompletions(registry: Registry, tasks: Iterable<Task> = registry.tasks.values()): void {
+export function retryCompletions(registry: Registry, tasks: Iterable<Task> = registry.pending): void {
 	if (registry.ending || registry.output?.paused || !registry.pi) return;
 	for (const task of tasks) {
 		if (eligible(task)) offer(registry, task);
@@ -107,4 +109,83 @@ export function retryCompletions(registry: Registry, tasks: Iterable<Task> = reg
 export function discardCompletions(registry: Registry): void {
 	if (registry.completions) clearTimeout(registry.completions.timer);
 	registry.completions = undefined;
+	registry.pending.clear();
+}
+
+/** A kill result takes the place of the notification unless the tool fails. */
+export function suppressCompletion(registry: Registry, task: Task): () => void {
+	const previous = task.completion;
+	task.notified = true;
+	task.completion = undefined;
+	registry.pending.delete(task);
+	return () => {
+		if (registry.tasks.get(task.id) !== task) return;
+		task.notified = false;
+		task.completion = previous;
+		if (previous) registry.pending.add(task);
+		else if (task.state !== "running") queueCompletion(registry, task);
+	};
+}
+
+/** Nested results aren't in context. Observe the successful TOP-LEVEL codemode result. */
+export function recordKill(registry: Registry, task: Task, toolCallId: string, outcome: string): void {
+	// Agent-requested kills report through their tool result, never a later completion retry.
+	task.completion = undefined;
+	if (!["killed", "finished", "gone", "cleared"].includes(outcome)) return;
+	const id = toolCallId.split("/")[0];
+	if (task.holdId !== undefined && !task.terminalObserved && task.killCallId !== undefined && task.killCallId !== id) {
+		task.priorKillCalls ??= new Set();
+		task.priorKillCalls.add(task.killCallId);
+	}
+	task.killCallId = id;
+	if (!task.terminalObserved) registry.pending.add(task);
+}
+
+function sawKill(task: Task, results: Set<string | undefined>): boolean {
+	if (task.killCallId !== undefined && results.has(task.killCallId)) return true;
+	for (const id of task.priorKillCalls ?? []) if (results.has(id)) return true;
+	return false;
+}
+
+/** Observed results cannot replay, but holds still require a normal run end. */
+export function observeTerminal(registry: Registry, task: Task): void {
+	task.notified = true;
+	task.terminalSeen = true;
+	task.completion = undefined;
+	registry.output?.candidates.add(task.terminalToken);
+}
+
+export function observeCompletions(registry: Registry, tokens: Set<string>, results: Set<string | undefined>): void {
+	for (const task of registry.pending) {
+		if (tokens.has(task.terminalToken) || sawKill(task, results)) observeTerminal(registry, task);
+	}
+}
+
+export function finishCompletions(registry: Registry, candidates: Set<string>, normal: boolean): void {
+	for (const task of registry.pending) {
+		if (task.completion !== undefined) task.completion.rearm = task.completion.sent && !task.completion.appended;
+		if (!normal || !candidates.has(task.terminalToken)) continue;
+		try {
+			if (task.holdId !== undefined) completeHold(task.ownerSessionId, task.holdId);
+			task.terminalObserved = true;
+			task.priorKillCalls = undefined;
+			registry.pending.delete(task);
+		} catch (error) {
+			debugError("hold-complete", error, { task: task.id });
+		}
+	}
+	candidates.clear();
+}
+
+export function rearmCompletions(registry: Registry): void {
+	for (const task of registry.pending) {
+		if (!task.completion?.rearm) continue;
+		task.completion.sent = false;
+		task.completion.rearm = false;
+	}
+}
+
+export function completionPending(registry: Registry): boolean {
+	for (const task of registry.pending) if (eligible(task)) return true;
+	return false;
 }

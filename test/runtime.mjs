@@ -66,7 +66,11 @@ export async function fixture(extra=()=>{}, plan=()=>[], settings=()=>({})) {
     requests.push(context);
     const content=plan(requests.length,context);
     const message={role:"assistant",api:model.api,provider:model.provider,model:model.id,usage,timestamp:Date.now(),stopReason:content.length?"toolUse":"stop",content:content.length?content:[{type:"text",text:"local deterministic final"}]};
-    const stream=createAssistantMessageEventStream();stream.push({type:"done",reason:message.stopReason,message});return stream;
+    const stream=createAssistantMessageEventStream();
+    if (content instanceof Error) {
+      stream.push({type:"error",reason:"error",error:{...message,stopReason:"error",content:[],errorMessage:content.message}});
+    } else stream.push({type:"done",reason:message.stopReason,message});
+    return stream;
   };
   await session.bindExtensions({onError:error=>errors.push(error)});
   const registry=getRegistry(session.sessionManager.getSessionId());

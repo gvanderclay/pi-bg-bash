@@ -1,7 +1,7 @@
 // Interruptible waits subscribe to task transitions. Only steering needs a timer.
-import { retryCompletions } from "./completion.ts";
+import { observeTerminal, retryCompletions } from "./completion.ts";
 import { type TaskData, taskData, taskLine, watchSummary } from "./notify.ts";
-import { ensurePoller, type Registry, refresh, type Task } from "./registry.ts";
+import { ensurePoller, type Registry, reconcile, refresh, type Task } from "./registry.ts";
 
 export const WAIT_IDS = 32;
 export const DEFAULT_WAIT = 30;
@@ -108,14 +108,7 @@ function collect(registry: Registry, id: string, tasks: Task[], signal?: AbortSi
 		finish(observed: boolean): void {
 			if (!collections.delete(collection)) return;
 			signal?.removeEventListener("abort", abort);
-			if (observed) {
-				for (const task of ordinary) {
-					task.notified = true;
-					task.terminalSeen = true;
-					registry.output?.candidates.add(task.terminalToken);
-					task.completion = undefined;
-				}
-			}
+			if (observed) for (const task of ordinary) observeTerminal(registry, task);
 			release(registry, ordinary);
 		},
 	};
@@ -149,12 +142,14 @@ export async function waitForTasks(
 	if (signal?.aborted || registry.ending) throw interrupted();
 	const active = reserve(tasks);
 	try {
-		for (const task of tasks) refresh(registry, task);
+		// Subscribe before yielding: an outstanding scan will notify the waiter on settlement.
+		for (const task of tasks) refresh(registry, task, "slice");
 		const any = options.mode === "any";
 		const remaining = (options.timeout ?? DEFAULT_WAIT) * 1000 - (Date.now() - started);
 		const reason = await listen(registry, tasks, any, Math.max(0, remaining), signal);
 		if (signal?.aborted || registry.ending) throw interrupted();
-		for (const task of tasks) refresh(registry, task);
+		await reconcile(registry, tasks);
+		if (signal?.aborted || registry.ending) throw interrupted();
 		const completed = tasks.filter((task) => task.state !== "running");
 		const running = tasks.filter((task) => task.state === "running");
 		const data: WaitResult = {

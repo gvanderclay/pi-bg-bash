@@ -63,7 +63,7 @@ function redraw(registry: Registry, widget: Widget): void {
 			stopWidget(registry);
 			return;
 		}
-		const tasks = [...registry.tasks.values()].filter((t) => t.state === "running");
+		const tasks = [...registry.running];
 		if (!tasks.length) {
 			stopWidget(registry);
 			return;
