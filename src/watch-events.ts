@@ -11,6 +11,7 @@ import {
 	scanWatch,
 	stopWatch,
 	WATCH_PENDING_BYTES,
+	WATCH_POLL_BYTES,
 	WATCH_READ_BYTES,
 	WATCH_TICK_BYTES,
 	watchGaps,
@@ -43,24 +44,51 @@ export function outputState(registry: Registry): OutputState {
 }
 
 /** Fair bounded scanner; one task failure cannot prevent another's events. */
-export function pumpOutput(registry: Registry): void {
+export function pumpOutput(registry: Registry, budget = WATCH_TICK_BYTES): void {
 	const tasks = [...registry.tasks.values()].filter((task) => task.watch?.state === "active");
 	const state = outputState(registry);
-	let budget = WATCH_TICK_BYTES;
-	for (let n = 0; n < tasks.length && budget > 0; n++) {
-		const task = tasks[(state.nextWatch + n) % tasks.length];
-		try {
-			budget -= scanWatch(task, Math.min(budget, WATCH_READ_BYTES));
-		} catch (error) {
-			debugError("watch-scan", error, { task: task.id });
+	if (budget > 0) {
+		let remaining = budget;
+		for (let n = 0; n < tasks.length && remaining > 0; n++) {
+			const task = tasks[(state.nextWatch + n) % tasks.length];
+			try {
+				remaining -= scanWatch(task, Math.min(remaining, WATCH_READ_BYTES));
+			} catch (error) {
+				debugError("watch-scan", error, { task: task.id });
+			}
 		}
+		if (tasks.length > 0) state.nextWatch = (state.nextWatch + 1) % tasks.length;
 	}
-	if (tasks.length > 0) state.nextWatch = (state.nextWatch + 1) % tasks.length;
 	try {
 		deliverOutput(registry);
 	} finally {
 		retryCompletions(registry);
 	}
+}
+
+function scheduleOutputScan(registry: Registry): void {
+	if (registry.ending || registry.watchKick !== undefined) return;
+	const timer = setTimeout(() => {
+		if (registry.watchKick === timer) registry.watchKick = undefined;
+		if (registry.ending) return;
+		try {
+			deliverOutput(registry);
+		} catch (error) {
+			debugError("watch-delivery", error);
+		}
+	}, 0);
+	registry.watchKick = timer;
+	timer.unref?.();
+}
+
+/** Scan a newly started watch immediately and deliver its pending output on the next macrotask. */
+export function primeWatch(registry: Registry, task: Task): void {
+	try {
+		scanWatch(task, WATCH_POLL_BYTES);
+	} catch (error) {
+		debugError("watch-scan", error, { task: task.id });
+	}
+	scheduleOutputScan(registry);
 }
 
 function buildBatch(task: Task): Batch | undefined {
@@ -147,13 +175,21 @@ function sawKill(task: Task, results: Set<string | undefined>): boolean {
 	return false;
 }
 
+function needsObservation(task: Task): boolean {
+	if (task.completion !== undefined) return true;
+	if (task.terminalSeen) return !task.terminalObserved;
+	return task.killCallId !== undefined || (task.priorKillCalls?.size ?? 0) > 0;
+}
+
 /** Observation only: the actual request is never transformed. */
 export function observeOutput(registry: Registry, messages: readonly Message[]): void {
 	const state = outputState(registry);
+	if (state.outstanding === undefined && ![...registry.tasks.values()].some(needsObservation)) return;
 	const tokens = messageTokens(messages);
 	const results = new Set(messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId));
 	if (state.outstanding !== undefined && tokens.has(state.outstanding.token)) state.outstanding = undefined;
 	for (const task of registry.tasks.values()) {
+		if (!needsObservation(task)) continue;
 		if (tokens.has(task.terminalToken) || sawKill(task, results)) {
 			task.terminalSeen = true;
 			// Once in context, never replay it even after an abort; release the cached text.

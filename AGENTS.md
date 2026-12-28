@@ -32,10 +32,10 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_wait`, `bas
   `test/behaviour.ts` isolates cases that advance mock time. See
   `docs/invariants.md` for replay and the optional Z3 checks
   (`node scripts/prove-invariants.mjs`). `node scripts/benchmark-logs.mjs`
-  compares single-member and indexed gzip page reads outside CI.
+  compares plain and indexed gzip page reads outside CI.
 - `node test/runtime-probe.mjs` runs the optional real-time Pi session
   scenarios against the installed Pi with deterministic local replies.
-  Development and CI use Pi 1.10.0.
+  Development and CI use Pi 1.12.0.
   `node scripts/benchmark-completions.mjs` measures parallel exits and model
   requests. `node scripts/benchmark-execution.mjs` measures marker scans,
   foreground output, memory and event-loop delay. All three accept an

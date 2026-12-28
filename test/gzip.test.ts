@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { it } from "node:test";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gunzipSync } from "node:zlib";
 import * as fc from "fast-check";
 import { readGzip } from "../src/gzip.ts";
 import { appendLimitMarker, gzipLog } from "../src/logs.ts";
@@ -120,19 +120,6 @@ it("skips both marker regions across gzip boundaries in either order, including 
 		assert.match(output.content[0].text, /tail/);
 		assert.doesNotMatch(output.content[0].text, /__PI_BG_/);
 	}
-});
-
-it("reads a single-member gzip retained from a previous extension version", async () => {
-	const { task, proc } = await fixture();
-	proc.write("one\ntwo\n");
-	proc.exit(2);
-	const expected = readOutput(task, {});
-	const raw = readFileSync(task.logPath);
-	task.logPath += ".gz";
-	writeFileSync(task.logPath, gzipSync(raw));
-	task.readPosition = 0;
-	assert.equal(task.gzipIndex, undefined);
-	assert.deepEqual(readOutput(task, {}), expected);
 });
 
 it("a page does not inflate unrelated blocks and a failed read never moves the cursor", async () => {

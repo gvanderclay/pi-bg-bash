@@ -58,10 +58,27 @@ type Output = {
 	data: StateData & { task_id: string; output: string; truncated: boolean; unread_bytes: number; next_offset: number };
 };
 
+function missingLogSnapshot(task: Task, offset: number | undefined): Snapshot {
+	return {
+		body: "(log unavailable)",
+		next: offset ?? task.readPosition,
+		unread: 0,
+		beforeMarker: task.marker === undefined,
+		status: stateText(task),
+		state: stateData(task),
+	};
+}
+
 function snapshot(task: Task, { latest, offset }: ReadOptions): Snapshot {
 	if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
 		throw new Error("offset must be a nonnegative safe integer in bytes.");
-	const view = openView(task);
+	let view: View;
+	try {
+		view = openView(task);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return missingLogSnapshot(task, offset);
+		throw error;
+	}
 	try {
 		const end = view.size;
 		const finished = view.marker !== undefined || task.state !== "running";

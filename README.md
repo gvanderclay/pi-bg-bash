@@ -12,7 +12,7 @@ user's keyboard shortcut can promote a running foreground call.
 
 You need:
 
-- Pi 1.5.0 or later on macOS or Linux (not Windows). Pi supplies the peer
+- Pi 1.12.0 or later on macOS or Linux (not Windows). Pi supplies the peer
   dependencies `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`
   and `typebox`.
 - A POSIX `sh`. The command itself runs in Pi's own shell (bash when present).
@@ -137,11 +137,11 @@ output subscriptions and `bash_output` cursors alone.
 ## Background tasks
 
 - **Wrapper:** `sh` spawned `detached`, stdout and stderr on the log's file
-  descriptor, the handle `unref()`ed. It runs the command, passed as an
-  argument, in Pi's own shell (`getShellConfig`, so bash-only syntax works) with
-  Pi's shell environment (`getShellEnv`; where a Pi version lacks an export it
-  falls back to `sh -c` and `process.env` plus `<agent dir>/bin` on PATH), plus
-  the session variables Pi's bash tool sets, taken from the context:
+  descriptor, the handle `unref()`ed. It runs the command in Pi's own shell
+  (`getShellConfig`, including its `commandTransport`, so bash-only syntax
+  works) with Pi's shell environment (`process.env` plus `<agent dir>/bin` on
+  PATH, as Pi's internal `getShellEnv` does), plus the session variables Pi's
+  bash tool sets, taken from the context:
   `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL`,
   `PI_REASONING_LEVEL` (each left out when the context has no value; inherited
   ones are cleared first, as Pi does). When the command exits the wrapper appends
@@ -180,8 +180,7 @@ output subscriptions and `bash_output` cursors alone.
   is deleted. The archive is a standard gzip file made of independent 64 KiB
   blocks. The task keeps their compressed offsets in memory across `/reload`
   so `bash_output` and `/bg` can read a page or tail without inflating the
-  entire log. A log compressed by an older version before `/reload` still
-  works without an index. A task is killed, with the message
+  entire log. A task is killed, with the message
   `killed (log limit passed)` and a
   `__PI_BG_LIMIT__` marker ending its log, once its log passes 100 MiB; the size
   is checked four times a second, so a runaway is stopped just past the limit.
@@ -197,7 +196,8 @@ output subscriptions and `bash_output` cursors alone.
   stops the new group, removes its unused log and refunds a provisional
   hold. Once the task has detached it survives cancellation of that turn.
 - Each live session owns its task registry, foreground calls, footer,
-  notification queues, one 2 s poller and a 250 ms stat-only log-limit check.
+  notification queues, one 2 s poller, a 250 ms stat-only log-limit check and a
+  250 ms watch scanner while watches are active.
   A task ends when its marker appears, or when its PID is gone with no
   marker (exit unknown). A log that is missing also means exit unknown.
   Any other read error is retried on later ticks; once the pid is dead and five
@@ -392,7 +392,7 @@ const next = await tools.bash_output({ id: "bg-1", offset: first.next_offset })
 
 ## Waiting for tasks
 
-Use `bash_wait` when the next step depends on results. On Pi 1.9 or later,
+Use `bash_wait` when the next step depends on results.
 `text(await api("bash_wait"))` shows its signature inside codemode, even
 when it is deferred. A codemode script
 can start jobs together, collect their states and inspect only failures.
@@ -460,7 +460,7 @@ is open-world.
 
 ## Output events and completion holds
 
-The output-event capability is tested with Pi 1.5.0 and 1.10.0. Start the command through the
+The output-event capability is tested with Pi 1.12.0. Start the command through the
 existing `bash` tool with `background: true`, then call the native `bash_watch`
 tool with its id. Launch permissions still apply to the original bash command;
 the subscription cannot launch, adopt or kill processes, or read arbitrary paths.
@@ -489,8 +489,11 @@ the subscription cannot launch, adopt or kill processes, or read arbitrary paths
   JSON-string-framed record includes `task_id`, `seq`, `from_byte`, `to_byte`,
   `text` and `partial`. Byte offsets use the marker-removed raw log. Repeated
   equal lines are separate events; consumers deduplicate their own workflow actions.
-- The poller reads at most 64 KiB per watch and 256 KiB total per tick, round-robin.
-  Lines over 16 KiB raw or stripped are discarded through their LF. Pending output
+- While watches are active their scanner runs every 250 ms, reads at most 64 KiB
+  per watch and 32 KiB total per tick, round-robin, and a newly started watch is
+  scanned at once. The 2 s poller adds no watch scan budget, so four ticks keep
+  the same 256 KiB per two seconds. Lines over 16 KiB raw or stripped are
+  discarded through their LF. Pending output
   is capped at 32 records and 32 KiB of JSON per watch, and each message at 32 KiB,
   including its header. A record whose escaped JSON cannot fit is discarded.
 - Only one output message per session may be sent but not yet seen in request

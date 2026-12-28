@@ -7,6 +7,9 @@ import { sanitize } from "./sanitize.ts";
 
 export const WATCH_READ_BYTES = 64 * 1024;
 export const WATCH_TICK_BYTES = 256 * 1024;
+/** The fast watch scan cadence and per-tick budget; four ticks match the old 2 s budget. */
+export const WATCH_POLL_MS = 250;
+export const WATCH_POLL_BYTES = 32 * 1024;
 export const WATCH_BACKLOG_BYTES = 256 * 1024;
 export const WATCH_LINE_BYTES = 16 * 1024;
 export const WATCH_PENDING_BYTES = 32 * 1024;

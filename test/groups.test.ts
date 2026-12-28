@@ -15,6 +15,8 @@ function assertEmpty() {
 	assert.equal(registry.launching.size, 0);
 	assert.equal(registry.poller, undefined);
 	assert.equal(registry.limitTimer, undefined);
+	assert.equal(registry.watchTimer, undefined);
+	assert.equal(registry.watchKick, undefined);
 	assert.equal(registry.output, undefined);
 }
 
@@ -153,23 +155,6 @@ it("a failed kill does not suppress a later natural completion", async () => {
 	await clock.tick(2);
 	assert.equal(s.sent.length, 1);
 	assert.match(s.sent[0].message.content, /exited \(code 8\)/);
-});
-
-it("reloading the PID-only registry preserves live groups and the old empty group guard", async () => {
-	const { s, task, proc } = await fixture();
-	proc.exit(0);
-	await clock.settle(s.toolCall("bash_kill", { id: task.id }));
-	const live = procs.of(await start(s, "live"));
-	const registry = getRegistry();
-	// Model a registry handed over by the previous extension. All task fields except group survive.
-	for (const entry of registry.tasks.values()) Reflect.deleteProperty(entry, "group");
-	Object.assign(registry, { groups: new Set([proc.pid, live.pid]), emptyGroups: new Set([proc.pid]) });
-	proc.spawnChild();
-	const fresh = session({ id: s.id });
-	await clock.settle(fresh.shutdown("quit"));
-	assert.deepEqual(proc.signals, []);
-	assert.deepEqual(live.signals, ["SIGTERM"]);
-	assertEmpty();
 });
 
 it("aborting an old foreground call cannot forget or stop a newer launch with the same PID", async () => {

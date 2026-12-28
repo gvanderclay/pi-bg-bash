@@ -6,11 +6,34 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Require Pi 1.12.0 or later and remove compatibility paths for older Pi and
+  extension versions, including the pre-session-table registry migration and
+  unindexed legacy gzip reads. Removed the corresponding legacy registry tests
+  in `groups.test.ts` and legacy archive test in `gzip.test.ts`, and updated
+  `runtime.mjs` and `runtime-probe.mjs` version checks.
+- Follow Pi's shell settings through `BashToolOptions` and `ShellConfig`,
+  including all command transports, and share session environment setup between
+  background and foreground launches.
+- Watch output now starts with an immediate scan and uses a 250 ms watch scanner
+  with a 32 KiB budget instead of waiting for the 2 s poller.
+
 ### Fixed
 
 - The `/bg` picker opens at the bottom of the screen again instead of
   the middle. Updated “enter shows the end of a task's output” in
   `kill.test.ts` for the overlay anchor.
+- Strip private-prefix CSI reports and stream split escape sequences like Pi
+  1.12's output pipeline.
+- `bash_watch` reports stopped and absent watches without claiming output is
+  still delivered automatically, and rejects stop filters in the right order.
+- Session-start log cleanup logs and skips filesystem failures instead of
+  failing the lifecycle hook.
+- `bash_output` reports a missing log as `exit unknown` with an unavailable-log
+  note instead of a raw filesystem error.
+- Skip full-transcript observation work when no task or output batch is awaiting
+  observation.
 
 ## [0.8.0] - 2026-12-13
 

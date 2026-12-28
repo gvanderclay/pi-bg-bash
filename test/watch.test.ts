@@ -16,6 +16,47 @@ const records = (content: string) =>
 		.map((line) => JSON.parse(line));
 
 describe("native output subscription", () => {
+	it("primes existing replay and scans on a short cadence", async () => {
+		const s = session();
+		const id = await start(s, "watcher");
+		procs.of(id).write("before\n");
+		await s.toolCall("bash_watch", { id });
+		await clock.advance(100);
+		assert.equal(records(outputs(s)[0].message.content)[0].text, "before");
+		await observe(s);
+		procs.of(id).write("after\n");
+		await clock.advance(300);
+		assert.equal(records(outputs(s)[1].message.content)[0].text, "after");
+	});
+
+	it("does not prime an already active watch again on an idempotent start", async () => {
+		const s = session();
+		const id = await start(s, "watcher");
+		await s.toolCall("bash_watch", { id });
+		const task = getRegistry().tasks.get(id)!;
+		procs.of(id).write(`${"x".repeat(40_000)}\n`);
+		const cursor = task.watch!.cursor;
+		await s.toolCall("bash_watch", { id });
+		assert.equal(task.watch!.cursor, cursor);
+	});
+
+	it("reports stopped and absent watches without claiming delivery continues", async () => {
+		const s = session();
+		const id = await start(s, "watcher");
+		assert.match(text(await s.toolCall("bash_watch", { id })), /Output is delivered automatically/);
+		const stopped = text(await s.toolCall("bash_watch", { id, action: "stop" }));
+		assert.match(stopped, /Watch stopped; read bash_output/);
+		assert.doesNotMatch(stopped, /delivered automatically/);
+		const other = await start(s, "other");
+		const absent = text(await s.toolCall("bash_watch", { id: other, action: "stop" }));
+		assert.match(absent, /No output watch is active/);
+		assert.doesNotMatch(absent, /delivered automatically/);
+		await assert.rejects(
+			s.toolCall("bash_watch", { id: other, action: "stop", contains: [] }),
+			/contains applies only to start/,
+		);
+	});
+
 	it("a missing final log cannot turn a successful kill into a tool failure", async () => {
 		const s = session();
 		const id = await start(s, "watcher");

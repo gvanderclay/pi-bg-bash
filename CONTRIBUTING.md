@@ -68,8 +68,8 @@ the optional Z3 model checks, see [invariants](docs/invariants.md).
 Run `node test/runtime-probe.mjs` to exercise codemode, interruptible waits, steering and
 completion holds in the installed Pi on real time. This optional check
 uses deterministic replies without network access or provider credentials.
-Development and CI use Pi 1.10.0. Pass an alternate `node_modules`
-directory to exercise another Pi version, including 1.5.0.
+Development and CI use Pi 1.12.0. Pass an alternate `node_modules`
+directory to exercise another Pi version.
 The probe loads both the SDK and the extension against that installation.
 
 ## Completion benchmark
@@ -89,10 +89,10 @@ checks the final output and reports throughput, sampled process memory
 and event-loop delay. It accepts the same alternate installation path.
 
 Run `node scripts/benchmark-logs.mjs` to compare successive `bash_output`
-pages on 1, 16 and 96 MiB synthetic logs. It checks each page and cursor
-against the previous single-member gzip format and reports median page time,
-compression time and archive size. Timing varies by machine and stays out of
-CI. The tests check which blocks a read touches.
+pages on plain logs and indexed gzip for 1, 16 and 96 MiB synthetic logs. It
+checks each gzip page and cursor against the plain log and reports median page
+time, gzip write time, compression ratio and archive size. Timing varies by
+machine and stays out of CI. The tests check which blocks a read touches.
 
 ## Pull requests
 

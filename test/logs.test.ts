@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { ownerPid } from "../src/launch.ts";
+import { cleanupOldLogs } from "../src/logs.ts";
 import { openView } from "../src/logview.ts";
 import { processPort, setProcessPort } from "../src/port.ts";
 import { POLL_MS } from "../src/registry.ts";
@@ -210,6 +211,20 @@ describe("cleanup at session start", () => {
 			await s.sessionStart();
 			assert.equal(existsSync(join(dir, "owner.pid")), false, `${name} marker`);
 			assert.equal(existsSync(dir), false, `${name} dir`);
+		}
+	});
+
+	it("does not throw when the state root cannot be read", () => {
+		const blocked = join(stateHome, "blocked-state");
+		mkdirSync(blocked, { recursive: true });
+		writeFileSync(join(blocked, "pi-bg"), "not a directory");
+		const previous = process.env.XDG_STATE_HOME;
+		process.env.XDG_STATE_HOME = blocked;
+		try {
+			assert.doesNotThrow(() => cleanupOldLogs([]));
+		} finally {
+			if (previous === undefined) delete process.env.XDG_STATE_HOME;
+			else process.env.XDG_STATE_HOME = previous;
 		}
 	});
 

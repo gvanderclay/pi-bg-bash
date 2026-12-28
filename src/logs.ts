@@ -145,8 +145,8 @@ export function cleanupOldLogs(tasks: Iterable<Task>): void {
 	try {
 		sessions = readdirSync(stateRoot(), { withFileTypes: true });
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-		throw error;
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") debugError("cleanup-root", error);
+		return;
 	}
 	for (const session of sessions) {
 		if (!session.isDirectory()) continue; // a symlinked directory is not descended into
@@ -200,7 +200,8 @@ export function cleanupOldLogs(tasks: Iterable<Task>): void {
 				rmdirSync(dir);
 			} catch (error) {
 				const code = (error as NodeJS.ErrnoException).code;
-				if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "ENOTDIR") throw error;
+				if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "ENOTDIR")
+					debugError("cleanup-rmdir", error, { dir });
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 // Behaviour tier: `bash_output` paging, `latest`, `filter` and the completion
 // tail, over the fake process table: the test writes each task's output and ends it.
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { clock, finished, out, procs, seq, seqLines } from "./behaviour.ts";
@@ -10,6 +11,22 @@ import { session, start, text } from "./harness.ts";
 const lines = (text: string) => text.split("\n").filter((l) => /^\d+$/.test(l) || /^[a-z]+\d*$/.test(l));
 
 describe("bash_output", () => {
+	it("reports a missing log as exit unknown instead of a filesystem error", async () => {
+		const s = session();
+		const id = await start(s, "job");
+		rmSync(procs.of(id).logPath);
+		const result = await out(s, { id });
+		assert.equal(text(result), `Task ${id}: exit unknown.\n(log unavailable)`);
+		assert.deepEqual(result.structuredContent, {
+			task_id: id,
+			state: "exit-unknown",
+			output: "(log unavailable)",
+			truncated: false,
+			unread_bytes: 0,
+			next_offset: 0,
+		});
+	});
+
 	it("returns consecutive, non-overlapping output from a task that is still printing", async () => {
 		const s = session();
 		const id = await start(s, "job");
