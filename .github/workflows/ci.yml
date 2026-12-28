@@ -29,6 +29,12 @@ jobs:
           export HOME="$(mktemp -d)"
           unset PI_CODING_AGENT_DIR XDG_STATE_HOME
           pnpm test
+      - name: Pi integration (local deterministic replies)
+        if: matrix.node == '24.x'
+        run: |
+          export HOME="$(mktemp -d)"
+          unset PI_CODING_AGENT_DIR XDG_STATE_HOME
+          node --test --test-name-pattern="declares native watch|triggerTurn steering|nested successful kill|interrupts a real nested wait|nested wait collects|effective shell and prefix|successful automatic retry" test/runtime-probe.mjs
 
   pack:
     runs-on: ubuntu-latest

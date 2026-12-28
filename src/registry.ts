@@ -1,95 +1,28 @@
 // Registry operations always target one session, including timer callbacks.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { type Delivery, discardCompletions, queueCompletion } from "./completion.ts";
+import { discardCompletions, queueCompletion, suppressCompletion } from "./completion.ts";
 import { debug, debugError, exitFields, taskFields } from "./debug.ts";
-import type { GzipIndex } from "./gzip.ts";
 import { removeHold } from "./holds.ts";
 import { groupAlive, killGroup, type ProcessGroup } from "./kill.ts";
 import type { LaunchOptions } from "./launch.ts";
-import { appendLimitMarker, archive, overLogLimit } from "./logs.ts";
+import { appendLimitMarker, archive, overLogLimit, removeTemporary } from "./logs.ts";
 import { locateMarker, type Marker } from "./logview.ts";
 import { processPort } from "./port.ts";
 import { getRegistry, type Registry, registerGroup, sessions } from "./session.ts";
-import { WATCH_POLL_BYTES, WATCH_POLL_MS, type Watch } from "./watch.ts";
+import type { KillReason, StopResult, Task } from "./task.ts";
+import { WATCH_POLL_BYTES, WATCH_POLL_MS } from "./watch.ts";
 import { finalizeOutput, outputPending, pumpOutput } from "./watch-events.ts";
 import { scheduleWidget, stopWidget } from "./widget.ts";
 
 export { getRegistry, type Registry } from "./session.ts";
+export type { KillReason, Task, TaskState } from "./task.ts";
 /** How often the poller looks at running tasks. */
 export const POLL_MS = 2000;
-/** How often the stat-only log-limit check runs: fast enough that a runaway writes little past the limit. */
+/** Cadence for log limits and surviving process groups. */
 const LOG_LIMIT_MS = 250;
 /** Failed log reads in a row, with the pid dead, after which the exit is called unknown. */
 const READ_FAILURES_LIMIT = 5;
-
-/** `killed` carries a `reason`; the rest end by themselves. */
-export type TaskState = "running" | "exited" | "exit-unknown" | "killed";
-
-/**
- * Why the registry killed a task. A kill takes the wrapper down with the group, so
- * no marker is written: the registry records the reason itself, and the log's
- * marker stays digits-only.
- */
-export type KillReason = "killed by agent" | "killed by user" | "timed out" | "log limit passed";
-
-type StopResult = "killed" | "gone" | "stuck";
-
-export type Task = {
-	id: string;
-	ownerSessionId: string;
-	terminalToken: string;
-	terminalObserved: boolean;
-	/** Included in any request, even one later aborted; distinct from committed observation. */
-	terminalSeen?: boolean;
-	/** Per-task delivery survives batching and reload until request observation. */
-	completion?: Delivery;
-	/** Active waits and unobserved wait results delay ordinary delivery. */
-	waiters?: number;
-	archiving?: boolean;
-	archivedWriteMs?: number;
-	finishOrder?: number;
-	holdId?: string;
-	killCallId?: string;
-	/** Prior successful top-level results can arrive out of order while the hold is pending. */
-	priorKillCalls?: Set<string>;
-	watch?: Watch;
-	command: string;
-	cwd: string;
-	logPath: string;
-	gzipIndex?: GzipIndex;
-	readonly pid: number;
-	group: ProcessGroup;
-	/** Random per task; only the wrapper knows it, so only its marker line counts. */
-	nonce: string;
-	/** Where the marker was found, once it has been. */
-	marker?: Marker;
-	/** Where the poller wrote the log-limit marker, so the view can cut it out. */
-	limitMarker?: { start: number; end: number };
-	/** Where the next marker search starts in the log. */
-	scanFrom: number;
-	startedAt: number;
-	endedAt?: number;
-	state: TaskState;
-	exitCode?: number;
-	/** Set when `state` is `killed`. */
-	reason?: KillReason;
-	/** When the poller kills the task: `startedAt` plus the background call's `timeout`. */
-	deadline?: number;
-	/** The group kill in progress, so a second request joins it. */
-	killing?: Promise<StopResult>;
-	/** Where `bash_output` will next read; the completion tail never moves it. */
-	readPosition: number;
-	/** Serialize cursor reads across asynchronous regex work and reloads. */
-	cursorQueue?: Promise<void>;
-	/** The last output page preceded discovery of the exit marker. */
-	readBeforeMarker?: boolean;
-	notified: boolean;
-	/** Consecutive polls that failed to read the log for a reason other than it being missing. */
-	readFailures: number;
-	/** The `bash` call that started the task or was moved into it, whose row shows its timer. */
-	toolCallId?: string;
-};
 
 /**
  * Start a task through the process port and remember its group for the session-end kill.
@@ -107,6 +40,7 @@ export async function launchGroup(registry: Registry, options: LaunchOptions): P
 			exited = true;
 			if (!group) return;
 			group.exited = true;
+			group.foregroundExit?.();
 			const task = group.taskId && registry.tasks.get(group.taskId);
 			if (task && task.group === group) registry.onExit?.(task);
 		};
@@ -120,7 +54,7 @@ export async function launchGroup(registry: Registry, options: LaunchOptions): P
 	}
 }
 
-/** Stop remembering a group for the session-end kill: the foreground call it led ended (leftovers, if any, are no longer tracked, as with Pi's own bash). */
+/** A reused PID may already refer to a different launch. */
 export function forgetGroup({ groups }: Registry, group: ProcessGroup): void {
 	if (groups.get(group.pid) === group) groups.delete(group.pid);
 }
@@ -144,25 +78,29 @@ export async function endSession(registry: Registry): Promise<void> {
 	const tasks = [...registry.tasks.values()];
 	// No completion may leak into the next session from a kill still in flight
 	// (a /bg pick or a deadline kill), so mark every task reported before clearing.
-	for (const task of tasks) {
-		task.notified = true;
-		if (task.holdId !== undefined) {
-			try {
-				removeHold(task.ownerSessionId, task.holdId);
-			} catch (error) {
-				debugError("hold-cleanup", error, { task: task.id });
-			}
-		}
-	}
+	for (const task of tasks) retireTask(task);
 	registry.output = undefined;
 	const groups = [...registry.groups.values()].filter((group) => !group.empty);
 	registry.tasks.clear();
+	registry.running.clear();
 	updateFooter(registry);
 	debug("session-end", { tasks: tasks.length, groups: groups.map((group) => group.pid) });
 	const killed = await Promise.allSettled(groups.map((group) => killGroup(group)));
+	for (const task of registry.leftovers) if (!task.group.taskId && task.group.empty) removeTemporary(task.logPath);
+	registry.leftovers.clear();
 	registry.groups.clear();
 	if (sessions().get(registry.sessionId) === registry) sessions().delete(registry.sessionId);
 	for (const result of killed) if (result.status === "rejected") debugError("session-end-kill", result.reason);
+}
+
+function retireTask(task: Task): void {
+	task.notified = true;
+	if (task.holdId === undefined) return;
+	try {
+		removeHold(task.ownerSessionId, task.holdId);
+	} catch (error) {
+		debugError("hold-cleanup", error, { task: task.id });
+	}
 }
 
 /** A fresh load: use this `pi` and context from now on, and replace the poller. */
@@ -180,10 +118,11 @@ export function attach(pi: ExtensionAPI, ctx: ExtensionContext): Registry {
 
 /** Exit events only prompt reconciliation. The marker remains authoritative.
  * Explicit stops own their outcome, even if the wrapper exits during grace. */
-function wrapperExited(registry: Registry, task: Task): void {
+function wrapperExited(registry: Registry, task: Task, through?: number): void {
 	if (registry.ending || task.killing) return;
 	try {
-		refresh(registry, task);
+		refresh(registry, task, "slice", through);
+		if (task.scanPending) return;
 		if (task.notified && task.reason !== "killed by agent") archive(registry, task);
 	} catch (error) {
 		debugError("wrapper-exit", error, taskFields(task));
@@ -191,9 +130,7 @@ function wrapperExited(registry: Registry, task: Task): void {
 }
 
 export function runningCount(registry: Registry): number {
-	let running = 0;
-	for (const task of registry.tasks.values()) if (task.state === "running") running++;
-	return running;
+	return registry.running.size;
 }
 
 /** Footer: `bg: N` while N > 0 tasks run, cleared at 0. A stale context must not break the caller. */
@@ -208,11 +145,10 @@ export function updateFooter(registry: Registry): void {
 	}
 }
 
-export { makeTask, type Reservation, release, reserve, startTask } from "./task.ts";
-
 /** Register a running task: it shows in the footer and the list, and the poller reports its end. */
 export function adopt(registry: Registry, task: Task): Task {
 	registry.tasks.set(task.id, task);
+	registry.running.add(task);
 	task.group.taskId = task.id;
 	debug("task-start", { ...taskFields(task), cwd: task.cwd, deadline: task.deadline });
 	updateFooter(registry);
@@ -241,16 +177,16 @@ function stopWatchTimer(registry: Registry): void {
 }
 
 function hasActiveWatch(registry: Registry): boolean {
-	for (const task of registry.tasks.values()) if (task.watch?.state === "active") return true;
+	for (const task of registry.running) if (task.watch?.state === "active") return true;
 	return false;
 }
 
 /** Reconcile watched tasks, scan within the per-tick budget, and deliver one batch. */
 function checkWatches(registry: Registry): void {
-	for (const task of registry.tasks.values()) {
+	for (const task of registry.running) {
 		if (task.watch?.state !== "active") continue;
 		try {
-			refresh(registry, task);
+			refresh(registry, task, "watch");
 		} catch (error) {
 			debugError("refresh", error, taskFields(task));
 		}
@@ -279,60 +215,110 @@ export function ensurePoller(registry: Registry): void {
 		registry.poller = setInterval(() => poll(registry), POLL_MS);
 		registry.poller.unref();
 	}
-	if (registry.limitTimer === undefined && runningCount(registry) > 0) {
+	if (registry.limitTimer === undefined && (registry.running.size || registry.leftovers.size)) {
 		registry.limitTimer = setInterval(() => checkLogLimits(registry), LOG_LIMIT_MS);
 		registry.limitTimer.unref();
 	}
 	ensureWatchTimer(registry);
 }
 
-/** A stat-only check, faster than the poller, so a runaway is killed just past the limit instead of a whole tick past it. */
-function checkLogLimits(registry: Registry): void {
-	for (const task of registry.tasks.values()) {
-		if (task.state !== "running" || task.killing !== undefined) continue;
-		checkLimit(registry, task);
+/** An inherited log descriptor can keep growing after the shell reports its exit. */
+export function superviseLeftovers(registry: Registry, task: Task): void {
+	if (registry.ending || task.group.empty) return;
+	registry.leftovers.add(task);
+	ensurePoller(registry);
+}
+
+function checkLeftovers(registry: Registry, task: Task): void {
+	const { group } = task;
+	if (group.stopping) return;
+	if (!groupAlive(group)) {
+		registry.leftovers.delete(task);
+		forgetGroup(registry, group);
+		if (!group.taskId) removeTemporary(task.logPath);
+		else if (task.reason !== "killed by agent" && !registry.completions?.tasks.has(task)) archive(registry, task);
+	} else if (!group.stuck && !task.limitMarker && overLogLimit(task)) {
+		void killGroup(group, "immediate")
+			.then(() => {
+				if (group.taskId) appendLimitMarker(task);
+			})
+			.catch((error) => debugError("leftover-limit", error, taskFields(task)));
 	}
-	if (runningCount(registry) === 0) stopLimitTimer(registry);
+}
+
+function checkLogLimits(registry: Registry): void {
+	for (const task of registry.running) if (!task.killing) checkLimit(registry, task);
+	for (const task of registry.leftovers) {
+		try {
+			checkLeftovers(registry, task);
+		} catch (error) {
+			debugError("leftovers", error, taskFields(task));
+		}
+	}
+	if (!registry.running.size && !registry.leftovers.size) stopLimitTimer(registry);
 }
 
 /** A task the poller still has work for: running, or ended and not yet reported. */
 function hasPending(registry: Registry): boolean {
-	for (const task of registry.tasks.values())
-		if (task.state === "running" || (!task.notified && !registry.output?.paused && !task.waiters)) return true;
-	return outputPending(registry);
+	return registry.running.size > 0 || outputPending(registry);
+}
+
+function continueScan(registry: Registry, task: Task, through: number): void {
+	task.scanPending = new Promise<void>((resume) => setImmediate(resume)).then(() => {
+		task.scanPending = undefined;
+		if (task.state === "running") wrapperExited(registry, task, through);
+	});
 }
 
 /** Settle a running task if its marker appeared or its pid is gone. Every observer uses the same settlement path. */
-export function refresh(registry: Registry, task: Task): void {
+export function refresh(
+	registry: Registry,
+	task: Task,
+	mode: "full" | "slice" | "watch" = "full",
+	through?: number,
+): void {
 	if (task.state !== "running" || task.killing !== undefined) return;
 	// Liveness first: the wrapper writes the marker before it exits, so a
 	// dead pid with no marker after this read really is an unknown exit.
 	const alive = !task.group.exited && !task.group.empty && processPort().pidAlive(task.pid);
-	let marker: Marker | undefined;
-	let unreadable = false;
+	// A live watch scans through its own next page. Do not pre-read its entire backlog.
+	if (mode === "watch" && alive && !task.marker) return;
+	const sliced = mode !== "full";
+	if (sliced && task.scanPending) return;
+	// Freeze a live snapshot, but include newer bytes if the wrapper exited between slices.
+	const more = sliced ? (end: number) => continueScan(registry, task, end) : undefined;
+	const marker = readExit(task, alive, more, alive ? through : undefined);
+	if (marker === "pending" || (sliced && task.scanPending)) return;
+	settleTask(registry, task, marker);
+	debug("task-exit", { ...exitFields(task), by: "refresh" });
+}
+
+function readExit(
+	task: Task,
+	alive: boolean,
+	onMore?: (size: number) => void,
+	through?: number,
+): Marker | "pending" | undefined {
 	try {
-		marker = locateMarker(task);
+		const marker = locateMarker(task, onMore, through);
 		task.readFailures = 0;
+		return marker ?? (alive ? "pending" : undefined);
 	} catch (error) {
 		debugError("locate-marker", error, { ...taskFields(task), alive, failures: task.readFailures + 1 });
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
 			// A missing log means the exit can no longer be known. Any other failure may pass:
 			// wait it out while the pid lives, and give up only after several in a row with it dead.
 			task.readFailures++;
-			if (alive || task.readFailures < READ_FAILURES_LIMIT) return;
+			if (alive || task.readFailures < READ_FAILURES_LIMIT) return "pending";
 		}
-		unreadable = true;
+		return undefined;
 	}
-	if (marker === undefined && alive && !unreadable) return;
-	settleTask(registry, task, marker);
-	// Remember the first observation of an empty group, including exits without a marker.
-	groupAlive(task.group);
-	debug("task-exit", { ...exitFields(task), by: "refresh" });
 }
 
 /** Record the first outcome once, whichever observer found it. */
 function settleTask(registry: Registry, task: Task, marker?: Marker, reason?: KillReason): void {
 	if (task.state !== "running") return;
+	registry.running.delete(task);
 	task.endedAt = Date.now();
 	task.finishOrder = registry.finishCount = (registry.finishCount ?? 0) + 1;
 	if (marker !== undefined) {
@@ -349,12 +335,21 @@ function settleTask(registry: Registry, task: Task, marker?: Marker, reason?: Ki
 	finalizeOutput(registry, task);
 	queueCompletion(registry, task);
 	for (const subscriber of registry.subscribers ?? []) subscriber(task);
+	if (groupAlive(task.group)) superviseLeftovers(registry, task);
+}
+
+/** Tools can wait for the marker search without blocking Pi on a cold log. */
+export async function reconcile(registry: Registry, tasks: Iterable<Task>): Promise<void> {
+	for (const task of tasks) {
+		refresh(registry, task, "slice");
+		while (task.scanPending) await task.scanPending;
+	}
 }
 
 /** All task views reconcile a snapshot before displaying it. */
 export function refreshedTasks(registry: Registry): Task[] {
 	const tasks = [...registry.tasks.values()];
-	for (const task of tasks) {
+	for (const task of registry.running) {
 		try {
 			refresh(registry, task);
 		} catch (error) {
@@ -367,7 +362,7 @@ export function refreshedTasks(registry: Registry): Task[] {
 /** One task's tick: settle it, enforce its deadline and the log limit, then report it if it ended and is unreported. */
 function pollTask(registry: Registry, task: Task): void {
 	if (task.killing !== undefined) return; // the kill reports it
-	refresh(registry, task);
+	refresh(registry, task, "slice");
 	if (task.state === "running") {
 		if (checkLimit(registry, task)) return;
 		if (task.deadline !== undefined && Date.now() >= task.deadline) {
@@ -377,9 +372,7 @@ function pollTask(registry: Registry, task: Task): void {
 				debugError("deadline-kill", error, taskFields(task)),
 			);
 		}
-		return;
 	}
-	queueCompletion(registry, task);
 }
 
 /**
@@ -398,12 +391,7 @@ export async function killTask(
 	options: { notify: boolean },
 ): Promise<StopResult | "finished" | "cleared" | "leftover-stuck"> {
 	debug("kill-request", { ...taskFields(task), reason, notify: options.notify, joined: task.killing !== undefined });
-	const suppress = !options.notify && !task.notified;
-	const previous = task.completion;
-	if (suppress) {
-		task.notified = true;
-		task.completion = undefined;
-	}
+	const restore = !options.notify && !task.notified ? suppressCompletion(registry, task) : undefined;
 	try {
 		refresh(registry, task);
 		if (task.killing !== undefined) return await task.killing;
@@ -413,9 +401,8 @@ export async function killTask(
 		return how === "gone" ? "finished" : how === "stopped" ? "cleared" : "leftover-stuck";
 	} catch (error) {
 		// A failed tool call returned no terminal result. Still deliver a later exit.
-		if (suppress && registry.tasks.get(task.id) === task) {
-			task.notified = false;
-			task.completion = previous;
+		if (restore) {
+			restore();
 			ensurePoller(registry);
 		}
 		throw error;
@@ -463,7 +450,7 @@ async function stopGroup(registry: Registry, task: Task, reason: KillReason): Pr
 
 /** One poller tick. A failure in one task never stops the others or the timer. */
 function poll(registry: Registry): void {
-	for (const task of registry.tasks.values()) {
+	for (const task of registry.running) {
 		try {
 			pollTask(registry, task);
 		} catch (error) {
@@ -476,5 +463,10 @@ function poll(registry: Registry): void {
 	} catch (error) {
 		debugError("watch-delivery", error);
 	}
-	if (!hasPending(registry)) stopTimers(registry);
+	if (!hasPending(registry)) {
+		clearInterval(registry.poller);
+		registry.poller = undefined;
+		if (!registry.leftovers.size) stopLimitTimer(registry);
+		stopWatchTimer(registry);
+	}
 }

@@ -37,6 +37,12 @@ describe("declared tools", () => {
 		}
 	});
 
+	it("does not defer to a namesake without Pi tool reachability", async () => {
+		const s = session({ model: inPlace, builtins: ["codemode", "tool_search"], reachesTools: false });
+		await s.sessionStart();
+		assert.deepEqual(declared(s), TASK_TOOLS);
+	});
+
 	it("include every task tool where nothing else reaches them without losing the cache", async () => {
 		for (const options of [{}, { builtins: ["tool_search"], model: resends }]) {
 			const s = session(options);
@@ -151,7 +157,12 @@ describe("bash_kill", () => {
 		const result = text(await clock.settle(s.toolCall("bash_kill", { id })));
 		assert.equal(result, `Task ${id} was sent SIGKILL, but its process group is still running.`);
 		assert.deepEqual(proc.signals, ["SIGTERM", "SIGKILL"]);
-		assert.match(text(await s.toolCall("bash_tasks", {})), /killed \(killed by agent\)/);
+		const listed = await s.toolCall("bash_tasks", {});
+		assert.match(text(listed), /process group still running/);
+		assert.partialDeepStrictEqual(listed.structuredContent, { tasks: [{ task_id: id, group_stuck: true }] });
+		proc.unkillable = false;
+		await clock.settle(s.toolCall("bash_kill", { id }));
+		assert.doesNotMatch(text(await s.toolCall("bash_tasks", {})), /process group still running/);
 	});
 
 	it("returns the killed task and the outcome as data, and bash_tasks lists every task's fields", async () => {
@@ -418,6 +429,16 @@ describe("/bg", () => {
 		assert.equal(s.sent.length, 1);
 		assert.match(s.sent[0].message.content, /finished: killed \(killed by user\), ran 3\.2s\./);
 		assert.doesNotMatch(s.sent[0].message.content, /exit unknown/);
+	});
+
+	it("warns when the selected task survives SIGKILL", async () => {
+		const s = session();
+		const id = await start(s, "stubborn");
+		const proc = procs.of(id);
+		proc.ignoresTerm = proc.unkillable = true;
+		s.dialogs.keys = [["x"], [keys.escape]];
+		await clock.settle(s.command("bg"));
+		assert.match(s.dialogs.notices.join("\n"), /survived SIGKILL/);
 	});
 
 	it("kills nothing when the confirmation is declined or the list is closed", async () => {

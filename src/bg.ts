@@ -55,6 +55,7 @@ async function confirmKill(registry: Registry, task: Task, ctx: ExtensionCommand
 	if (outcome === "finished" || outcome === "gone")
 		ctx.ui.notify(`Task ${task.id} had already finished; nothing was left running.`, "info");
 	if (outcome === "cleared") ctx.ui.notify(`Task ${task.id}: stopped the processes it left running.`, "info");
+	if (outcome === "stuck") ctx.ui.notify(`Task ${task.id}: process group survived SIGKILL.`, "warning");
 	if (outcome === "leftover-stuck")
 		ctx.ui.notify(`Task ${task.id}: the processes it left running survived SIGKILL and are still running.`, "warning");
 }

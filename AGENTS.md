@@ -16,8 +16,8 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_wait`, `bas
   with real processes, `logs.ts`, `gzip.ts` and `logview.ts` the logs, `output.ts`
   `bash_output` and viewer pages, `filter.ts` the regex workers,
   `wait.ts` the task subscriptions and result collection,
-  `session.ts` the session table, `completion.ts` and `notify.ts` the completion
-  window and messages, and `sanitize.ts` the output stripping.
+  `session.ts` the session table, `completion.ts` terminal delivery and observation,
+  `notify.ts` the messages, and `sanitize.ts` the output stripping.
 - Tests and their shared harness are in `test/`. `behaviour.ts` installs fake
   time and processes. `agent.ts` supplies completion-host and Pi event fixtures.
   `scripts/check-pack.mjs` checks that nothing under `test/` is published.
@@ -33,8 +33,8 @@ a `background` flag, and adds the `bash_output`, `bash_tasks`, `bash_wait`, `bas
   `docs/invariants.md` for replay and the optional Z3 checks
   (`node scripts/prove-invariants.mjs`). `node scripts/benchmark-logs.mjs`
   compares plain and indexed gzip page reads outside CI.
-- `node test/runtime-probe.mjs` runs the optional real-time Pi session
-  scenarios against the installed Pi with deterministic local replies.
+- `node test/runtime-probe.mjs` runs all real-time Pi session scenarios with
+  deterministic local replies. Node 24 CI runs the subset in `.github/workflows/ci.yml`.
   Development and CI use Pi 1.12.0.
   `node scripts/benchmark-completions.mjs` measures parallel exits and model
   requests. `node scripts/benchmark-execution.mjs` measures marker scans,

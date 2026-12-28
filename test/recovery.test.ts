@@ -76,6 +76,8 @@ describe("cleared custom-steer recovery", () => {
 			assert.equal(s.sent.length, 0);
 			assert.equal(ready(s), false);
 			await s.emit("before_agent_start", { messageType: "custom", message: { customType: "pi-bg-bash" } });
+			await end(s);
+			await settle(s);
 			await clock.tick();
 			assert.equal(s.sent.length, 0, "bg-owned runs do not lift the pause");
 			await s.emit("before_agent_start", { messageType: "user" });
@@ -87,6 +89,23 @@ describe("cleared custom-steer recovery", () => {
 			assert.equal(ready(s), true);
 		});
 	}
+
+	it("resumes pending output and completions after a successful automatic retry", async () => {
+		const s = session();
+		const id = await start(s, "server");
+		await s.toolCall("bash_watch", { id });
+		const job = await start(s, "build");
+		await end(s, "error");
+		procs.of(id).write("ready\n");
+		procs.of(job).exit(0, { event: true });
+		await clock.tick();
+		assert.equal(s.sent.length, 0);
+		await s.emit("agent_start", {});
+		await end(s);
+		await settle(s);
+		await clock.tick(2);
+		assert.deepEqual(s.sent.map(({ message }) => message.customType).sort(), ["pi-bg-bash", "pi-bg-bash-output"]);
+	});
 
 	it("a seen-but-aborted terminal is retained in context without duplicate sends, then committed normally", async () => {
 		const s = session();

@@ -2,7 +2,7 @@ import type { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Container, Text } from "@earendil-works/pi-tui";
 
 import { runtimeText, stateText } from "./notify.ts";
-import { type Registry, type Task, updateFooter } from "./registry.ts";
+import type { Registry, Task } from "./registry.ts";
 
 type RenderResult = NonNullable<ReturnType<typeof createBashToolDefinition>["renderResult"]>;
 type Args = Parameters<RenderResult>;
@@ -39,19 +39,13 @@ export function withTaskTimer(builtin: RenderResult, current: () => Registry | u
 				if (!ended) return;
 				clearInterval(timer);
 				context.invalidate();
-				// Invalidating marks the row stale; the screen only redraws on a render request, which an idle
-				// agent never makes. Pi requests one on every status update.
-				updateFooter(registry);
 			}, 1000);
 			timer.unref?.();
 			state.taskTimer = timer;
 		}
-		// A state with no start time and no duration makes Pi leave its `Took` line out.
-		const component = builtin(result, options, theme, {
-			...context,
-			state: {} as Args[3]["state"],
-			durationMs: undefined,
-		}) as Container;
+		// Pi clears the partial row's interval on the original state (core/tools/render-utils.js).
+		context.state.startedAt = undefined;
+		const component = builtin(result, options, theme, { ...context, durationMs: undefined }) as Container;
 		component.addChild(new Text(`\n${theme.fg("muted", timerText(task))}`, 0, 0));
 		return component;
 	};

@@ -72,9 +72,10 @@ const STREAM_HANDLERS: Record<StreamState, (char: string) => StreamTransition> =
 };
 
 /** Match live output without buffering potentially unbounded escape sequences. */
-export function streamSanitizer(): (chunk: string) => string {
+export function streamSanitizer(): (chunk: string, preview?: boolean) => string {
 	let state: StreamState = "text";
-	return (chunk: string): string => {
+	return (chunk: string, preview = false): string => {
+		const initial = state;
 		let text = "";
 		for (const char of chunk) {
 			let retry = true;
@@ -85,6 +86,7 @@ export function streamSanitizer(): (chunk: string) => string {
 				retry = transition.reprocess === true;
 			}
 		}
+		if (preview) state = initial;
 		return sanitizeBinaryOutput(text).replace(/\r/g, "");
 	};
 }

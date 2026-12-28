@@ -26,6 +26,8 @@ export type ProcessGroup = {
 	readonly pid: number;
 	empty: boolean;
 	exited?: boolean;
+	foregroundExit?: () => void;
+	stuck?: boolean;
 	taskId?: string;
 	stopping?: Promise<GroupKill>;
 };
@@ -49,9 +51,14 @@ async function waitGone(group: ProcessGroup, ms: number): Promise<boolean> {
 
 /** Session shutdown, the agent, the UI and the timers join a single attempt. A stuck group can be retried. */
 export function killGroup(group: ProcessGroup, mode: Mode = "normal"): Promise<GroupKill> {
-	group.stopping ??= stop(group, mode).finally(() => {
-		group.stopping = undefined;
-	});
+	group.stopping ??= stop(group, mode)
+		.then((outcome) => {
+			group.stuck = outcome === "stuck";
+			return outcome;
+		})
+		.finally(() => {
+			group.stopping = undefined;
+		});
 	return group.stopping;
 }
 

@@ -187,8 +187,11 @@ export async function launch(options: LaunchOptions): Promise<number> {
 	}
 	const { shell, args, transport, env: base } = options.shell ?? resolveShell();
 	const env = { ...base };
-	for (const key of SESSION_ENV_KEYS) delete env[key];
-	Object.assign(env, options.sessionEnv);
+	// Foreground operations receive Pi's already resolved environment.
+	if (!options.shell || options.sessionEnv) {
+		for (const key of SESSION_ENV_KEYS) delete env[key];
+		Object.assign(env, options.sessionEnv);
+	}
 	// Exclusive: a log that already exists belongs to an earlier run and must not be appended to.
 	const fd = openSync(logPath, "wx", 0o600);
 	try {

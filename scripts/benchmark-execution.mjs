@@ -9,7 +9,7 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { fixture, toolCall, version } from "../test/runtime.mjs";
 import { FOREGROUND_BYTES, foregroundSlice, locateMarker } from "../src/logview.ts";
-import { makeTask } from "../src/registry.ts";
+import { makeTask } from "../src/task.ts";
 
 const MiB = 1024 * 1024;
 const block = Buffer.from("compile task 007 finished".padEnd(127, ".").concat("\n").repeat(8192));

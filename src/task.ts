@@ -3,11 +3,84 @@ import { randomBytes } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Delivery } from "./completion.ts";
 import { debugError } from "./debug.ts";
+import type { GzipIndex } from "./gzip.ts";
 import { removeHold, reserveHold } from "./holds.ts";
 import { killGroup, type ProcessGroup } from "./kill.ts";
 import { configuredCommand, sessionEnv, sessionLogDir } from "./launch.ts";
-import { adopt, forgetGroup, launchGroup, type Registry, type Task } from "./registry.ts";
+import type { Marker } from "./logview.ts";
+import { adopt, forgetGroup, launchGroup, type Registry } from "./registry.ts";
+import type { Watch } from "./watch.ts";
+
+/** `killed` carries a `reason`; the rest end by themselves. */
+export type TaskState = "running" | "exited" | "exit-unknown" | "killed";
+
+/**
+ * Why the registry killed a task. A kill takes the wrapper down with the group, so
+ * no marker is written: the registry records the reason itself, and the log's
+ * marker stays digits-only.
+ */
+export type KillReason = "killed by agent" | "killed by user" | "timed out" | "log limit passed";
+
+export type StopResult = "killed" | "gone" | "stuck";
+
+export type Task = {
+	id: string;
+	ownerSessionId: string;
+	terminalToken: string;
+	terminalObserved: boolean;
+	/** Included in any request, even one later aborted; distinct from committed observation. */
+	terminalSeen?: boolean;
+	/** Per-task delivery survives batching and reload until request observation. */
+	completion?: Delivery;
+	/** Active waits and unobserved wait results delay ordinary delivery. */
+	waiters?: number;
+	archiving?: boolean;
+	archivedWriteMs?: number;
+	finishOrder?: number;
+	holdId?: string;
+	killCallId?: string;
+	/** Prior successful top-level results can arrive out of order while the hold is pending. */
+	priorKillCalls?: Set<string>;
+	watch?: Watch;
+	command: string;
+	cwd: string;
+	logPath: string;
+	gzipIndex?: GzipIndex;
+	readonly pid: number;
+	group: ProcessGroup;
+	/** Random per task; only the wrapper knows it, so only its marker line counts. */
+	nonce: string;
+	/** Where the marker was found, once it has been. */
+	marker?: Marker;
+	/** Where the poller wrote the log-limit marker, so the view can cut it out. */
+	limitMarker?: { start: number; end: number };
+	/** Where the next marker search starts in the log. */
+	scanFrom: number;
+	scanPending?: Promise<void>;
+	startedAt: number;
+	endedAt?: number;
+	state: TaskState;
+	exitCode?: number;
+	/** Set when `state` is `killed`. */
+	reason?: KillReason;
+	/** When the poller kills the task: `startedAt` plus the background call's `timeout`. */
+	deadline?: number;
+	/** The group kill in progress, so a second request joins it. */
+	killing?: Promise<StopResult>;
+	/** Where `bash_output` will next read; the completion tail never moves it. */
+	readPosition: number;
+	/** Serialize cursor reads across asynchronous regex work and reloads. */
+	cursorQueue?: Promise<void>;
+	/** The last output page preceded discovery of the exit marker. */
+	readBeforeMarker?: boolean;
+	notified: boolean;
+	/** Consecutive polls that failed to read the log for a reason other than it being missing. */
+	readFailures: number;
+	/** The `bash` call that started the task or was moved into it, whose row shows its timer. */
+	toolCallId?: string;
+};
 
 /** A log, id and nonce reserved for a command about to launch. */
 export type Reservation = { id: string; logPath: string; nonce: string };

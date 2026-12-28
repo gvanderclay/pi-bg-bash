@@ -9,7 +9,6 @@
 // abort signal stops reaching the process, and no more output flows to the call.
 // Every running call is in `foregroundRuns()` with a `promote` handle: that is
 // the one promotion path, for the shortcut and an explicit waitFor match.
-import { rmSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
 import {
@@ -21,12 +20,14 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { debug, debugError, taskFields } from "./debug.ts";
-import { killGroup, type ProcessGroup } from "./kill.ts";
-import { resolveShell, sessionEnv } from "./launch.ts";
+import { groupAlive, killGroup, type ProcessGroup } from "./kill.ts";
+import { resolveShell } from "./launch.ts";
+import { removeTemporary } from "./logs.ts";
 import { type ForegroundSlice, foregroundSlice, markerNeedle } from "./logview.ts";
 import { processPort } from "./port.ts";
-import { adopt, forgetGroup, launchGroup, makeTask, type Registry, release, reserve, type Task } from "./registry.ts";
+import { adopt, forgetGroup, launchGroup, type Registry, superviseLeftovers, type Task } from "./registry.ts";
 import { sanitize, streamSanitizer } from "./sanitize.ts";
+import { makeTask, release, reserve } from "./task.ts";
 
 /** Told whenever a command goes on as a task, so the model ends its turn instead of sleeping to wait. */
 export function completionGuidance(ctx: ExtensionContext): string {
@@ -88,10 +89,11 @@ type Run = {
 	elapsedMs: number;
 	waitFor?: string;
 	matched: boolean;
+	exitBeforeTimeout?: number;
 };
 
 /** The `exec` of one foreground call. `run.task` is set when the command was promoted. */
-function operations(registry: Registry, ctx: ExtensionContext, run: Run, originalCommand: string) {
+function operations(registry: Registry, ctx: ExtensionContext, run: Run, originalCommand: string, shellPath?: string) {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
 			if (signal?.aborted) throw new Error("aborted");
@@ -100,14 +102,12 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 			const { logPath, nonce } = reservation;
 			let group: ProcessGroup;
 			try {
-				const settings = registry.pi?.getSettings();
 				group = await launchGroup(registry, {
 					command,
 					cwd,
 					logPath,
 					nonce,
-					shell: resolveShell(settings?.shellPath, env),
-					sessionEnv: sessionEnv(ctx),
+					shell: resolveShell(shellPath, env),
 				});
 			} catch (error) {
 				debugError("foreground-launch", error, { command });
@@ -158,6 +158,8 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 				}
 				// Promotion flushes a final LF. The background cursor can later
 				// reconcile it if it turns out to start the marker.
+				if (final && keep === 1 && run.waitFor?.endsWith("\n") && tail + strip("\n", true) === run.waitFor)
+					run.matched = true;
 				if (run.matched && final && keep === 1) {
 					onData(data.subarray(-1));
 					position++;
@@ -198,6 +200,7 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 				const finish = (settle: () => void) => {
 					if (done) return;
 					done = true;
+					group.foregroundExit = undefined;
 					clearInterval(poll);
 					clearImmediate(drain);
 					clearTimeout(timer);
@@ -207,12 +210,17 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 					signal?.removeEventListener("abort", onAbort);
 					settle();
 				};
-				/** The command is over: drop its log, give its id back, and settle. */
+				const cleanup = () => {
+					if (!group.empty && !registry.ending) superviseLeftovers(registry, task);
+					else {
+						forgetGroup(registry, group);
+						removeTemporary(logPath);
+					}
+					release(registry, reservation);
+				};
 				const ended = (settle: () => void) =>
 					finish(() => {
-						forgetGroup(registry, group);
-						rmSync(logPath, { force: true });
-						release(registry, reservation);
+						cleanup();
 						settle();
 					});
 				function check(through?: number) {
@@ -220,6 +228,7 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 					try {
 						// Liveness first: the wrapper writes the marker before it exits.
 						const alive = !group.empty && !group.exited && port.pidAlive(group.pid);
+						if (!alive && !groupAlive(group)) clearTimeout(timer);
 						const before = position;
 						const liveMode = requested ? "promote" : "live";
 						const slice = pump(alive ? liveMode : "exit", through);
@@ -240,6 +249,10 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 							return;
 						}
 						if (exitCode !== null) {
+							if (group.empty) {
+								ended(() => resolve({ exitCode }));
+								return;
+							}
 							// The idle grace starts only once all the backlog is delivered.
 							if (position > before || lateTimer === undefined) {
 								clearTimeout(lateTimer);
@@ -260,19 +273,18 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 					finish(() => {
 						killGroup(group, "immediate").then(
 							async () => {
-								if (group.empty) forgetGroup(registry, group);
 								try {
 									await drainStopped();
 								} catch (error) {
 									debugError("foreground-stop-pump", error, taskFields(task));
 									// the log is gone: nothing more to show
 								}
-								rmSync(logPath, { force: true });
-								release(registry, reservation);
+								cleanup();
 								reject(error);
 							},
 							(killError) => {
 								debugError("foreground-stop-kill", killError, taskFields(task));
+								cleanup();
 								reject(killError);
 							},
 						);
@@ -300,7 +312,18 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 					});
 				}
 				registry.foreground.add(handle);
-				if (timeout !== undefined) timer = setTimeout(() => stop(new Error(`timeout:${timeout}`)), timeout * 1000);
+				group.foregroundExit = check;
+				if (timeout !== undefined)
+					timer = setTimeout(() => {
+						// An exit hint may be lost or arrive during a multi-slice drain.
+						try {
+							if (!groupAlive(group)) return check();
+						} catch (error) {
+							debugError("foreground-deadline", error, taskFields(task));
+						}
+						if (exitCode !== null) run.exitBeforeTimeout = exitCode;
+						stop(new Error(`timeout:${timeout}`));
+					}, timeout * 1000);
 				if (process.env.PI_BG_BASH_HINT !== "0" && ctx.hasUI)
 					hintTimer = setTimeout(() => {
 						try {
@@ -314,7 +337,10 @@ function operations(registry: Registry, ctx: ExtensionContext, run: Run, origina
 					}, HINT_MS);
 				// An abort that came while the process was being spawned is still an abort.
 				if (signal?.aborted) onAbort();
-				else signal?.addEventListener("abort", onAbort, { once: true });
+				else {
+					signal?.addEventListener("abort", onAbort, { once: true });
+					if (group.exited) check();
+				}
 			});
 		},
 	} satisfies BashOperations;
@@ -325,7 +351,7 @@ function retarget(text: string, details: BashToolDetails | undefined, task: Task
 	const file = details?.fullOutputPath;
 	const failure = details?.fullOutputError;
 	if (file === undefined && failure === undefined) return text;
-	if (file !== undefined) rmSync(file, { force: true });
+	if (file !== undefined) removeTemporary(file);
 	const footer = sanitize(file === undefined ? `Could not save the full output: ${failure}]` : `Full output: ${file}]`);
 	if (!text.endsWith(footer)) return text;
 	return (
@@ -365,7 +391,7 @@ export async function runForeground(
 	const neverAppeared = `"${waitFor}" never appeared in the output.`;
 	const settings = registry.pi?.getSettings();
 	const delegate = createBashToolDefinition(ctx.cwd, {
-		operations: operations(registry, ctx, run, params.command),
+		operations: operations(registry, ctx, run, params.command, settings?.shellPath),
 		shellPath: settings?.shellPath,
 		commandPrefix: settings?.shellCommandPrefix,
 	});
@@ -376,6 +402,8 @@ export async function runForeground(
 		// Pi's bash throws its output with the status (aborted, timed out, no exit code).
 		if (error instanceof Error) {
 			error.message = sanitize(error.message);
+			if (run.exitBeforeTimeout !== undefined)
+				error.message += `. The shell exited with code ${run.exitBeforeTimeout}, but its process group was still running at the deadline.`;
 			if (waitFor !== undefined && !run.matched) error.message += `\n\n${neverAppeared}`;
 		}
 		throw error;
@@ -402,7 +430,7 @@ export async function runForeground(
 	const output = retarget(result.content[0]?.type === "text" ? result.content[0].text : "", result.details, run.task);
 	const content = [{ type: "text" as const, text: promotedText(run.task, run, output, ctx) }];
 	const sanitized = (result as { structuredContent?: Record<string, unknown> }).structuredContent;
-	if (sanitized === undefined) return { content, details: undefined };
+	if (sanitized === undefined) throw new Error(`Pi returned no structured output for promoted task ${run.task.id}.`);
 	// Pi's exit code is the 0 `exec` resolved with at promotion, not the command's: drop it.
 	const { exit_code: _, full_output_error: _tempError, ...rest } = sanitized;
 	return {

@@ -22,7 +22,7 @@ export function markerNeedle(nonce: string): Buffer {
 }
 
 /** Find the task's marker in the log, scanning only what earlier calls had not. Throws when the log cannot be read. */
-export function locateMarker(task: Task): Marker | undefined {
+export function locateMarker(task: Task, onMore?: (size: number) => void, through = Infinity): Marker | undefined {
 	if (task.marker !== undefined) return task.marker;
 	// A gzipped log cannot be scanned as a plain one. The state is deliberately not
 	// consulted: a settled task may still gain an exit marker written during the
@@ -30,7 +30,11 @@ export function locateMarker(task: Task): Marker | undefined {
 	if (task.logPath.endsWith(".gz")) return undefined;
 	const fd = openSync(task.logPath, "r");
 	try {
-		return scanMarker(task, fd, fstatSync(fd).size);
+		const size = Math.min(fstatSync(fd).size, through);
+		const end = onMore ? Math.min(size, task.scanFrom + CHUNK + markerNeedle(task.nonce).length + TAIL) : size;
+		const marker = scanMarker(task, fd, end);
+		if (!marker && end < size) onMore?.(size);
+		return marker;
 	} finally {
 		closeSync(fd);
 	}
@@ -122,7 +126,7 @@ export type View = {
 	close(): void;
 };
 
-export function openView(task: Task): View {
+export function openView(task: Task, scanThrough = Infinity): View {
 	const index = task.gzipIndex;
 	if (index === undefined && task.logPath.endsWith(".gz")) throw new Error("Compressed task log has no index");
 	const fd = openSync(task.logPath, "r");
@@ -131,7 +135,8 @@ export function openView(task: Task): View {
 		const read = (start: number, end: number) => readRange(fd, start, end);
 		const close = () => closeSync(fd);
 		if (index === undefined) {
-			if (task.marker === undefined) scanMarker(task, fd, size);
+			if (task.marker === undefined)
+				scanMarker(task, fd, Math.min(size, scanThrough + markerNeedle(task.nonce).length + TAIL));
 			return viewFor(task, size, read, close);
 		}
 		if (size !== index.offsets.at(-1)) throw new Error("Compressed task log changed size");

@@ -29,6 +29,23 @@ test("Pi " + version + " codemode.only declares native watch and excludes it fro
   }finally{await f.close();}
 });
 
+test("a successful automatic retry restores completion wakes without a user prompt", async () => {
+  const f = await fixture(undefined, n => {
+    if (n === 1) return new Error("503 Service Unavailable");
+    if (n === 2) return [toolCall("codemode", "retry-launch", {
+      code: 'text(await tools.bash({command:"echo recovered",background:true}));',
+    })];
+    return [];
+  }, () => ({retry:{enabled:true,maxRetries:1,baseDelayMs:1}}));
+  try {
+    await f.session.prompt("transient failure");
+    await until(() => f.requests.some(request => JSON.stringify(request.messages).includes("Background task bg-1 finished")), "post-retry completion");
+    await f.session.agent.waitForIdle();
+    assert.equal(f.session.messages.filter(m => m.customType === "pi-bg-bash").length, 1);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.close(); }
+});
+
 for(const boundary of ["agent_before_settle","agent_settled"]) {
   test("Pi " + version + " triggerTurn steering at "+boundary+" starts a new request",async()=>{
     let sent=false;

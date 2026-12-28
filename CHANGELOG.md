@@ -6,6 +6,33 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Promoted bash rows stop Pi's elapsed timer and redraw once at exit.
+- Resume notifications when a transient Pi error is followed by a successful
+  automatic retry. Preserve the pause after abort or exhausted retries.
+- Drain clean foreground exits immediately instead of waiting through the
+  child-output grace period. Updated the grace tests to leave a child alive.
+  A deadline during child-output grace reports the known shell exit code.
+  A readiness string ending in LF now matches even if the producer goes quiet.
+- Supervise children left by finished commands. Enforce the log limit until
+  the group empties and keep foreground children eligible for session cleanup.
+  Report surviving groups in `/bg`, task text and structured `group_stuck`
+  results. Updated the stuck-kill expectation in `kill.test.ts`.
+- Keep conflicting archive paths intact and preserve the plain log on failure.
+  Updated the gzip failure cases in `logs.test.ts` and `history.test.ts` to
+  require preservation. Temporary file cleanup no longer masks tool results.
+- Require Pi's tool reachability metadata before deferring to a tool named
+  `codemode` or `tool_search`.
+
+### Changed
+
+- Bound marker scanning on watch ticks and yield between background exit scan
+  slices. Track running jobs and pending deliveries separately from history.
+- Label single completion tails as data, point truncated tails at offset zero
+  and show watch losses in tool text. Updated message expectations in
+  `background`, `foreground`, `output` and `sanitize` tests.
+
 ## [0.9.0] - 2026-12-28
 
 ### Changed

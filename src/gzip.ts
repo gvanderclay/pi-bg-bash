@@ -1,6 +1,6 @@
 // Concatenated gzip members form a normal .gz file. Only the live task needs
 // the index. Its offsets refer to the physical log, including both markers.
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, type WriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { gunzipSync, gzip } from "node:zlib";
@@ -17,7 +17,7 @@ export type GzipIndex = {
 };
 
 /** Publish the index only after the last write has succeeded. */
-export async function writeGzip(plain: string, gz: string): Promise<GzipIndex> {
+export async function writeGzip(plain: string, destination: WriteStream): Promise<GzipIndex> {
 	const offsets = [0];
 	let size = 0;
 	async function member(raw: Buffer): Promise<Buffer> {
@@ -40,11 +40,7 @@ export async function writeGzip(plain: string, gz: string): Promise<GzipIndex> {
 		}
 		if (carry.length > 0 || size === 0) yield await member(carry);
 	}
-	await pipeline(
-		createReadStream(plain, { highWaterMark: BLOCK_BYTES }),
-		blocks,
-		createWriteStream(gz, { mode: 0o600 }),
-	);
+	await pipeline(createReadStream(plain, { highWaterMark: BLOCK_BYTES }), blocks, destination);
 	return { blockBytes: BLOCK_BYTES, size, offsets };
 }
 

@@ -198,7 +198,9 @@ it("only crossing the byte limit triggers the fast check, and a concurrent exit 
 						await clock.until(() => s.sent.length > 0, 1000);
 						assert.equal(task.state, exitCode === null ? "killed" : "exited");
 						assert.equal(task.exitCode, exitCode ?? undefined);
-						await clock.until(() => (failGzip ? !existsSync(archive) : gzipped(s, task.id)));
+						await clock.until(() => s.registry.archives?.running === 0);
+						assert.equal(existsSync(archive), true);
+						assert.equal(gzipped(s, task.id), !failGzip);
 						const result = await out(s, { id: task.id });
 						assert.equal(
 							(result.structuredContent as { output: string }).output,

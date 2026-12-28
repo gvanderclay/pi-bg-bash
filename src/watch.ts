@@ -217,7 +217,7 @@ function consume(task: Task, watch: Watch, buffer: Buffer, end: number, final: b
 export function scanWatch(task: Task, budget = WATCH_READ_BYTES, final = false): number {
 	const watch = task.watch;
 	if (watch?.state !== "active" || task.logPath.endsWith(".gz")) return 0;
-	const view = openView(task);
+	const view = openView(task, watch.cursor + budget);
 	try {
 		reconcileMarker(watch, view.markerOffset);
 		if (view.size < watch.cursor) {

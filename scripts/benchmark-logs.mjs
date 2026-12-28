@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { gzipLog } from "../src/logs.ts";
 import { readOutput } from "../src/output.ts";
-import { makeTask } from "../src/registry.ts";
+import { makeTask } from "../src/task.ts";
 
 const mib = Buffer.from(
 	Array.from({ length: 8192 }, (_, i) => {

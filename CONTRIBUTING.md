@@ -66,8 +66,9 @@ the history of each regression, instructions to replay a shrunk failure, and
 the optional Z3 model checks, see [invariants](docs/invariants.md).
 
 Run `node test/runtime-probe.mjs` to exercise codemode, interruptible waits, steering and
-completion holds in the installed Pi on real time. This optional check
-uses deterministic replies without network access or provider credentials.
+completion holds in the installed Pi on real time. The probe uses deterministic
+replies without network access or provider credentials. Node 24 CI runs the
+subset selected in `.github/workflows/ci.yml`, including automatic retry recovery.
 Development and CI use Pi 1.12.0. Pass an alternate `node_modules`
 directory to exercise another Pi version.
 The probe loads both the SDK and the extension against that installation.
